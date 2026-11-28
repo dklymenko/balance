@@ -1,9 +1,12 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
+import { CategoryCell } from "@/components/MultiTransactionForm";
+import type { Category } from "@/components/TransactionForm";
 
 // Review list shared by the Amazon match dialogs: one row per charge with a
 // checkbox, the matched item summary and an expander for the full item list
-// (shown in-process only, never saved).
+// (shown in-process only, never saved). With `categoryPicker`, each matched
+// row also gets a category picker.
 
 export interface AmazonMatchRow {
   id: string;
@@ -12,6 +15,14 @@ export interface AmazonMatchRow {
   matched: boolean;
   summary: string;
   items: string[];
+  // Transaction type, used to offer only compatible categories.
+  type?: "debit" | "credit";
+}
+
+export interface AmazonCategoryPicker {
+  categories: Category[];
+  value: (row: AmazonMatchRow) => number | null;
+  onChange: (rowId: string, categoryId: number | null) => void;
 }
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -26,9 +37,10 @@ interface Props {
   onToggle: (id: string) => void;
   // Rows that can't be selected render a disabled checkbox.
   canSelect?: (row: AmazonMatchRow) => boolean;
+  categoryPicker?: AmazonCategoryPicker;
 }
 
-export default function AmazonMatchList({ rows, selected, onToggle, canSelect = () => true }: Props) {
+export default function AmazonMatchList({ rows, selected, onToggle, canSelect = () => true, categoryPicker }: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   function toggleExpanded(id: string) {
@@ -70,6 +82,9 @@ export default function AmazonMatchList({ rows, selected, onToggle, canSelect = 
               <span className="text-muted-foreground italic">no Amazon order found</span>
             )}
           </div>
+          {categoryPicker && r.matched && r.summary && (
+            <CategoryRow row={r} picker={categoryPicker} />
+          )}
           {r.matched && expanded.has(r.id) && r.items.length > 0 && (
             <ul className="mt-1 ml-[9rem] text-xs text-muted-foreground list-disc pl-4 leading-tight space-y-0.5">
               {r.items.map((it, i) => <li key={i}>{it}</li>)}
@@ -77,6 +92,20 @@ export default function AmazonMatchList({ rows, selected, onToggle, canSelect = 
           )}
         </div>
       ))}
+    </div>
+  );
+}
+
+function CategoryRow({ row, picker }: { row: AmazonMatchRow; picker: AmazonCategoryPicker }) {
+  return (
+    <div className="mt-1 ml-[9rem]">
+      <CategoryCell
+        categories={picker.categories}
+        value={picker.value(row)}
+        type={row.type}
+        onChange={id => picker.onChange(row.id, id)}
+        ariaLabel={`Category for ${USD.format(row.amount)} charge from ${fmtDate(row.date)}`}
+      />
     </div>
   );
 }

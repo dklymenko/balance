@@ -803,7 +803,7 @@ export default function Transactions() {
           <EncryptionPrompt hasLedgerData={accounts.length > 0 && total > 0} />
         )}
         {/* Desktop-only: offers to match bank-imported Amazon charges to orders. */}
-        <AmazonImportBanner onUpdated={() => { refreshAccounts(); reload(); }} />
+        <AmazonImportBanner categories={categories} onUpdated={() => { refreshAccounts(); reload(); }} />
         {importMsg && (
           <div role={importMsg.startsWith("Error") ? "alert" : "status"} className={cn(
             "mb-3 flex items-start justify-between gap-3 rounded-lg border px-3 py-2 text-sm",

@@ -73,7 +73,7 @@ export interface Category {
 
 type TransactionType = "debit" | "credit" | "transfer";
 
-function categoryMatchesType(category: Category, type: TransactionType): boolean {
+export function categoryMatchesType(category: Category, type: TransactionType): boolean {
   if (type === "credit") return category.kind === "income" || category.kind === "both";
   if (type === "debit") return category.kind !== "income";
   return false;

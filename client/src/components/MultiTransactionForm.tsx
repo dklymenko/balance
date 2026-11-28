@@ -29,7 +29,7 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
-import { findDefaultAccountId, type Account, type Category } from "./TransactionForm";
+import { categoryMatchesType, findDefaultAccountId, type Account, type Category } from "./TransactionForm";
 import { txTypeLabel } from "@/lib/txType";
 import TagPicker from "./TagPicker";
 import { ACCOUNT_GROUPS } from "@/lib/accountGroups";
@@ -107,13 +107,20 @@ function trailingEmptyCount(rows: BulkRow[]): number {
   return count;
 }
 
-function CategoryCell({ categories, value, onChange }: {
+// Compact category combobox. With `type`, only categories valid for that
+// transaction type are offered (income categories only on credits), the same
+// rule as the single-transaction form.
+export function CategoryCell({ categories, value, onChange, type, ariaLabel = "Transaction category" }: {
   categories: Category[];
   value: number | null;
   onChange: (id: number | null) => void;
+  type?: "debit" | "credit";
+  ariaLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const parents = categories.filter(c => c.parent_id === null);
+  const allowed = (c: Category) => !type || categoryMatchesType(c, type);
+  const parents = categories.filter(c =>
+    c.parent_id === null && (allowed(c) || categories.some(ch => ch.parent_id === c.id && allowed(ch))));
   const selected = categories.find(c => c.id === value);
   const label = selected
     ? selected.parent_id
@@ -124,7 +131,7 @@ function CategoryCell({ categories, value, onChange }: {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button type="button" variant="outline" role="combobox" aria-label="Transaction category"
+        <Button type="button" variant="outline" role="combobox" aria-label={ariaLabel}
           className="h-8 w-56 justify-between font-normal text-sm px-2">
           <span className={cn("truncate", !value && "text-muted-foreground")}>
             {label || "Category…"}
@@ -142,13 +149,15 @@ function CategoryCell({ categories, value, onChange }: {
               <span className="text-muted-foreground">None</span>
             </CommandItem>
             {parents.map(parent => {
-              const children = categories.filter(c => c.parent_id === parent.id);
+              const children = categories.filter(c => c.parent_id === parent.id && allowed(c));
               return (
                 <CommandGroup key={parent.id} heading={parent.name}>
-                  <CommandItem value={parent.name} onSelect={() => { onChange(parent.id); setOpen(false); }}>
-                    <Check className={cn("mr-2 h-4 w-4", value === parent.id ? "opacity-100" : "opacity-0")} />
-                    {parent.name}
-                  </CommandItem>
+                  {allowed(parent) && (
+                    <CommandItem value={parent.name} onSelect={() => { onChange(parent.id); setOpen(false); }}>
+                      <Check className={cn("mr-2 h-4 w-4", value === parent.id ? "opacity-100" : "opacity-0")} />
+                      {parent.name}
+                    </CommandItem>
+                  )}
                   {children.map(child => (
                     <CommandItem key={child.id} value={`${parent.name} ${child.name}`}
                       onSelect={() => { onChange(child.id); setOpen(false); }} className="pl-8">
