@@ -7,6 +7,7 @@ import FontSizeToggle from "@/components/FontSizeToggle";
 import AppLockSection from "@/components/AppLockSection";
 import EncryptionSection from "@/components/EncryptionSection";
 import AmazonSessionSection from "@/components/AmazonSessionSection";
+import AmazonAccountSection from "@/components/AmazonAccountSection";
 import CloudSyncSection from "@/components/CloudSyncSection";
 import PageContainer from "@/components/PageContainer";
 import { useAdvancedFeatures, setAdvancedFeatures } from "@/lib/features";
@@ -216,6 +217,8 @@ export default function Household() {
       <EncryptionSection />
 
       <CloudSyncSection />
+
+      <AmazonAccountSection />
 
       <AmazonSessionSection />
 

@@ -24,6 +24,7 @@ import TransactionForm, {
 } from "@/components/TransactionForm";
 import MultiTransactionForm, { type BulkTransactionPayload, type InitialBulkRow } from "@/components/MultiTransactionForm";
 import PendingAmazonDialog from "@/components/PendingAmazonDialog";
+import AmazonImportBanner from "@/components/AmazonImportMatch";
 import { parseFormatACsv, parseFormatBCsv } from "@/lib/csvParsers";
 import { dedupeRows, findPotentialDupes } from "@/lib/dedupe";
 import AccountFilter from "@/components/AccountFilter";
@@ -801,6 +802,8 @@ export default function Transactions() {
         {accountsLoaded && !loadingTx && (
           <EncryptionPrompt hasLedgerData={accounts.length > 0 && total > 0} />
         )}
+        {/* Desktop-only: offers to match bank-imported Amazon charges to orders. */}
+        <AmazonImportBanner onUpdated={() => { refreshAccounts(); reload(); }} />
         {importMsg && (
           <div role={importMsg.startsWith("Error") ? "alert" : "status"} className={cn(
             "mb-3 flex items-start justify-between gap-3 rounded-lg border px-3 py-2 text-sm",
