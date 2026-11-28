@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -11,27 +10,13 @@ import {
 import { parsePendingAmazonText } from "@/lib/amazonPending";
 import { getDesktopBridge, scrapeWindowFor } from "@/lib/desktopBridge";
 import type { InitialBulkRow } from "@/components/MultiTransactionForm";
+import AmazonMatchList, { type AmazonMatchRow } from "@/components/AmazonMatchList";
 
 interface MatchResult {
   _id: string | null;
   index: number;
   summary: string;
   items: string[];
-}
-
-interface PreviewRow {
-  id: string;
-  date: string;
-  amount: number;
-  matched: boolean;
-  summary: string;
-  items: string[];
-}
-
-const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
-
-function fmtDate(iso: string): string {
-  return new Date(iso + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
 interface Props {
@@ -45,19 +30,10 @@ export default function PendingAmazonDialog({ open, onClose, onImport }: Props) 
   const [text, setText] = useState("");
   const [matching, setMatching] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [results, setResults] = useState<PreviewRow[] | null>(null);
+  const [results, setResults] = useState<AmazonMatchRow[] | null>(null);
   const [stats, setStats] = useState<{ matched: number; total: number; scraped: number } | null>(null);
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [defaultAccountId, setDefaultAccountId] = useState<number | null>(null);
-
-  function toggle(id: string) {
-    setExpanded(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  }
 
   function toggleSelected(id: string) {
     setSelected(prev => {
@@ -109,7 +85,7 @@ export default function PendingAmazonDialog({ open, onClose, onImport }: Props) 
         default_account_id: number | null;
       };
       const byId = new Map(json.matches.filter(m => m._id).map(m => [m._id as string, m]));
-      const preview: PreviewRow[] = rows.map(r => {
+      const preview: AmazonMatchRow[] = rows.map(r => {
         const m = byId.get(r._id);
         return {
           id: r._id,
@@ -151,7 +127,6 @@ export default function PendingAmazonDialog({ open, onClose, onImport }: Props) 
     setResults(null);
     setStats(null);
     setError(null);
-    setExpanded(new Set());
     setSelected(new Set());
     setDefaultAccountId(null);
   }
@@ -193,43 +168,7 @@ export default function PendingAmazonDialog({ open, onClose, onImport }: Props) 
         )}
 
         {results && results.length > 0 && (
-          <div className="max-h-[40vh] overflow-auto rounded-md border divide-y">
-            {results.map(r => (
-              <div key={r.id} className="px-3 py-2 text-sm">
-                <div className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={selected.has(r.id)}
-                    onChange={() => toggleSelected(r.id)}
-                    className="h-4 w-4 shrink-0 rounded border"
-                    aria-label={`Include ${USD.format(r.amount)} charge from ${fmtDate(r.date)}`}
-                  />
-                  <span className="tabular-nums text-muted-foreground w-14 shrink-0">{fmtDate(r.date)}</span>
-                  <span className="tabular-nums font-medium w-20 shrink-0">{USD.format(r.amount)}</span>
-                  {r.matched ? (
-                    r.items.length > 0 ? (
-                      <button type="button" onClick={() => toggle(r.id)}
-                        className="flex items-center gap-1 text-left min-w-0 hover:text-foreground">
-                        {expanded.has(r.id)
-                          ? <ChevronDown className="w-4 h-4 shrink-0" />
-                          : <ChevronRight className="w-4 h-4 shrink-0" />}
-                        <span className="truncate">{r.summary}</span>
-                      </button>
-                    ) : (
-                      <span className="text-muted-foreground">matched (no item details)</span>
-                    )
-                  ) : (
-                    <span className="text-muted-foreground italic">no Amazon order found</span>
-                  )}
-                </div>
-                {r.matched && expanded.has(r.id) && r.items.length > 0 && (
-                  <ul className="mt-1 ml-[9rem] text-xs text-muted-foreground list-disc pl-4 leading-tight space-y-0.5">
-                    {r.items.map((it, i) => <li key={i}>{it}</li>)}
-                  </ul>
-                )}
-              </div>
-            ))}
-          </div>
+          <AmazonMatchList rows={results} selected={selected} onToggle={toggleSelected} />
         )}
 
         <DialogFooter className="sm:justify-between">

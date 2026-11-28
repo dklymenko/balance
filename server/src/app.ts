@@ -148,7 +148,7 @@ export function createApp(
   app.use("/api/imports", createImportsRouter(db, amazonScrapeFn, readSettings));
   app.use("/api/data", createDataRouter(db));
   app.use("/api/insights", createInsightsRouter(db));
-  app.use("/api/settings", createSettingsRouter(db));
+  app.use("/api/settings", createSettingsRouter(db, readSettings));
 
   // Unmatched API routes return a JSON 404. Registered after all routers and
   // before the SPA fallback so an unknown /api path never receives index.html.

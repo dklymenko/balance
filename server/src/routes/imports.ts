@@ -1,10 +1,11 @@
 import { Router } from "express";
-import { eq } from "drizzle-orm";
+import { and, desc, eq, gte, ne } from "drizzle-orm";
 import type { DrizzleDB } from "../db/types.js";
-import { amazonOrders } from "../db/schema.js";
+import { amazonOrders, transactions } from "../db/schema.js";
 import type { ScrapeFn, AmazonOrder } from "../lib/amazonScraper.js";
 import type { LocalSettings } from "../lib/localSettings.js";
-import { toCents as dollarsToCents } from "../lib/finance.js";
+import { toCents as dollarsToCents, fromCents } from "../lib/finance.js";
+import { getAmazonAccountId, getSetting, setSetting } from "./settings.js";
 
 interface PreviewRow {
   date: string;       // YYYY-MM-DD
@@ -24,6 +25,26 @@ interface Match {
 }
 
 const AMAZON_RE = /amazon|amzn/i;
+// A raw card descriptor as the bank reports it ("AMAZON MKTPL*2K4LN",
+// "AMZN Mktp US*…", "Amazon.com*AB12"), as opposed to a description the user
+// or a previous match already replaced with item names.
+const RAW_DESCRIPTOR_RE = /\*|MKTP|AMZN\.COM|AMAZON\.COM/i;
+// Shape of summarizeItems() output with more than one item.
+const ITEM_SUMMARY_RE = /\(\+\d+ more\)$/;
+
+export function isRawAmazonDescriptor(description: string): boolean {
+  const d = description.trim();
+  return AMAZON_RE.test(d) && RAW_DESCRIPTOR_RE.test(d) && !ITEM_SUMMARY_RE.test(d);
+}
+
+// Bank-imported charges are offered for matching while they are recent
+// enough for Amazon's order history to still cover them.
+const CANDIDATE_WINDOW_DAYS = 90;
+const MAX_CANDIDATES = 1_000;
+// Charges already offered (matched, unmatched or dismissed) are remembered
+// per machine so the prompt does not repeat itself. Stored in the local,
+// unsynced settings table; pruned to rows that can still be candidates.
+const TRIED_KEY = "amazon_match_tried";
 // Amazon order-placement and credit-card-charge dates can drift significantly
 // (split shipments, deferred billing, slow shipping, Subscribe & Save), so
 // be generous on both window sizes.
@@ -36,6 +57,11 @@ const toCents = (n: number | string): number => dollarsToCents(Number(n));
 
 function daysBetween(a: string, b: string): number {
   return Math.abs(new Date(a).getTime() - new Date(b).getTime()) / (24 * 60 * 60 * 1000);
+}
+
+function localTodayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 function shiftDays(iso: string, days: number): string {
@@ -164,7 +190,7 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
       // the "fresh state per run" contract simple to reason about.
       await db.delete(amazonOrders);
 
-      const { amazonDefaultAccountId } = readSettings();
+      const amazonDefaultAccountId = await getAmazonAccountId(db, readSettings);
 
       if (candidateIdxs.length === 0) {
         return res.json({
@@ -234,6 +260,79 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
     } catch (err) {
       console.error("[amazon-match]", err);
       res.status(500).json({ error: "Failed to match Amazon orders" });
+    }
+  });
+
+  async function readTried(): Promise<Set<string>> {
+    try {
+      const parsed = JSON.parse(await getSetting(db, TRIED_KEY) ?? "[]") as unknown;
+      return new Set(Array.isArray(parsed) ? parsed.filter((u): u is string => typeof u === "string") : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  // GET /api/imports/amazon-candidates
+  // Recent charges in the designated Amazon account whose description is
+  // still a raw Amazon card descriptor (typically rows imported from the bank
+  // through Balance Cloud). Read-only: this never scrapes. Without a
+  // designated account it counts raw descriptors across all accounts so the
+  // client can suggest choosing one.
+  router.get("/amazon-candidates", async (_req, res) => {
+    try {
+      const accountId = await getAmazonAccountId(db, readSettings);
+      const cutoff = shiftDays(localTodayIso(), -CANDIDATE_WINDOW_DAYS);
+      const tried = await readTried();
+      const rows = await db.select({
+        id: transactions.id,
+        uuid: transactions.uuid,
+        account_id: transactions.account_id,
+        category_id: transactions.category_id,
+        date: transactions.date,
+        description: transactions.description,
+        amount_fx: transactions.amount_fx,
+        exchange_rate: transactions.exchange_rate,
+        type: transactions.type,
+        exclude_from_reports: transactions.exclude_from_reports,
+      }).from(transactions)
+        .where(and(
+          gte(transactions.date, cutoff),
+          ne(transactions.type, "transfer"),
+          ...(accountId !== null ? [eq(transactions.account_id, accountId)] : []),
+        ))
+        .orderBy(desc(transactions.date), desc(transactions.id));
+      const candidates = rows
+        .filter(r => !tried.has(r.uuid) && isRawAmazonDescriptor(r.description))
+        .slice(0, MAX_CANDIDATES)
+        .map(({ uuid: _uuid, ...r }) => ({ ...r, amount_fx: fromCents(r.amount_fx) }));
+      res.json({ account_id: accountId, candidates });
+    } catch (err) {
+      console.error("[amazon-candidates]", err);
+      res.status(500).json({ error: "Failed to find Amazon charges" });
+    }
+  });
+
+  // POST /api/imports/amazon-candidates/tried  Body: { ids: number[] }
+  // Marks charges as already offered (after a match run, or "Not now").
+  router.post("/amazon-candidates/tried", async (req, res) => {
+    try {
+      const { ids } = req.body as { ids?: unknown };
+      if (!Array.isArray(ids) || ids.length > MAX_CANDIDATES ||
+          ids.some(id => !Number.isSafeInteger(id) || (id as number) <= 0)) {
+        return res.status(400).json({ error: `ids must be an array of at most ${MAX_CANDIDATES} transaction ids` });
+      }
+      const wanted = new Set(ids as number[]);
+      const recent = await db.select({ id: transactions.id, uuid: transactions.uuid }).from(transactions)
+        .where(gte(transactions.date, shiftDays(localTodayIso(), -CANDIDATE_WINDOW_DAYS)));
+      const tried = await readTried();
+      // Rebuilt from recent rows only, so entries for old or deleted
+      // transactions drop out and the list stays small.
+      const next = recent.filter(r => tried.has(r.uuid) || wanted.has(r.id)).map(r => r.uuid);
+      await setSetting(db, TRIED_KEY, JSON.stringify(next));
+      res.json({ ok: true, tried: next.length });
+    } catch (err) {
+      console.error("[amazon-candidates/tried]", err);
+      res.status(500).json({ error: "Failed to save Amazon match state" });
     }
   });
 
