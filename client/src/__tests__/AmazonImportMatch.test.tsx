@@ -3,6 +3,16 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import AmazonImportBanner, { SYNC_DEBOUNCE_MS, SYNC_POLL_MS, type AmazonCandidate } from "@/components/AmazonImportMatch";
+import PendingAmazonDialog from "@/components/PendingAmazonDialog";
+import type { Category } from "@/components/TransactionForm";
+
+const CATEGORIES: Category[] = [
+  { id: 1, name: "Shopping", parent_id: null, kind: "expense" },
+  { id: 5, name: "Electronics", parent_id: 1, kind: "expense" },
+  { id: 6, name: "Household", parent_id: 1, kind: "expense" },
+  { id: 7, name: "Groceries", parent_id: null, kind: "expense" },
+  { id: 9, name: "Salary", parent_id: null, kind: "income" },
+];
 
 const CANDIDATES: AmazonCandidate[] = [
   { id: 11, account_id: 3, category_id: 7, date: "2026-11-20", description: "AMAZON MKTPL*2K4LN", amount_fx: 22.22, exchange_rate: 1, type: "debit", exclude_from_reports: false },
@@ -12,6 +22,7 @@ const CANDIDATES: AmazonCandidate[] = [
 type Call = { url: string; method: string; body: unknown };
 let calls: Call[];
 let candidatesBody: { account_id: number | null; candidates: AmazonCandidate[] };
+let suggestBody: unknown;
 
 function stubFetch() {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -20,6 +31,7 @@ function stubFetch() {
     calls.push({ url: String(url), method, body });
     let json: unknown = { ok: true };
     if (url === "/api/imports/amazon-candidates") json = candidatesBody;
+    if (url === "/api/transactions/suggest-categories") json = suggestBody;
     if (url === "/api/imports/amazon-match") {
       json = {
         matches: [{ _id: "11", index: 0, summary: "Echo Dot (+1 more)", items: ["Echo Dot", "Cable"] }],
@@ -36,8 +48,8 @@ function setBridge(extra: Record<string, unknown> = {}) {
   return scrapeAmazon;
 }
 
-function renderBanner(onUpdated = vi.fn()) {
-  render(<MemoryRouter><AmazonImportBanner onUpdated={onUpdated} /></MemoryRouter>);
+function renderBanner(onUpdated = vi.fn(), categories: Category[] = CATEGORIES) {
+  render(<MemoryRouter><AmazonImportBanner onUpdated={onUpdated} categories={categories} /></MemoryRouter>);
   return onUpdated;
 }
 
@@ -46,6 +58,7 @@ const callsTo = (url: string, method = "GET") => calls.filter(c => c.url === url
 beforeEach(() => {
   calls = [];
   candidatesBody = { account_id: 3, candidates: CANDIDATES };
+  suggestBody = { suggestions: [null] };
   stubFetch();
 });
 
@@ -89,7 +102,7 @@ describe("AmazonImportBanner", () => {
     expect(screen.queryByRole("button", { name: "Match now" })).toBeNull();
   });
 
-  it("matches on click and updates only the description through the normal update path", async () => {
+  it("matches on click and, with no category picked, updates only the description through the normal update path", async () => {
     const scrape = setBridge();
     const onUpdated = renderBanner();
     await userEvent.click(await screen.findByRole("button", { name: "Match now" }));
@@ -108,7 +121,12 @@ describe("AmazonImportBanner", () => {
     });
     await waitFor(() => expect(callsTo("/api/imports/amazon-candidates/tried", "POST")[0]?.body).toEqual({ ids: [11, 12] }));
 
-    await userEvent.click(within(dialog).getByRole("button", { name: "Update 1 description" }));
+    // No suggestion for the item summary: the picker starts empty.
+    await waitFor(() => expect(callsTo("/api/transactions/suggest-categories", "POST")).toHaveLength(1));
+    expect(callsTo("/api/transactions/suggest-categories", "POST")[0].body).toEqual({ descriptions: ["Echo Dot (+1 more)"] });
+    expect(within(dialog).getByRole("combobox", { name: /^Category for/ })).toHaveTextContent("Category…");
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Update 1 charge" }));
     await waitFor(() => expect(onUpdated).toHaveBeenCalledOnce());
 
     const patches = calls.filter(c => c.method === "PATCH");
@@ -118,6 +136,63 @@ describe("AmazonImportBanner", () => {
       account_id: 3, category_id: 7, date: "2026-11-20", description: "Echo Dot (+1 more)",
       amount_fx: 22.22, exchange_rate: 1, type: "debit", exclude_from_reports: false,
     });
+  });
+
+  async function openReview() {
+    setBridge();
+    const onUpdated = renderBanner();
+    await userEvent.click(await screen.findByRole("button", { name: "Match now" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Echo Dot (+1 more)");
+    return { dialog, onUpdated };
+  }
+
+  async function confirmAndGetPatch(dialog: HTMLElement, onUpdated: ReturnType<typeof vi.fn>) {
+    await userEvent.click(within(dialog).getByRole("button", { name: "Update 1 charge" }));
+    await waitFor(() => expect(onUpdated).toHaveBeenCalledOnce());
+    const patches = calls.filter(c => c.method === "PATCH");
+    expect(patches).toHaveLength(1);
+    return patches[0].body;
+  }
+
+  it("pre-selects the category suggested for the item summary and saves it with the description", async () => {
+    suggestBody = { suggestions: [5] };
+    const { dialog, onUpdated } = await openReview();
+    const picker = await within(dialog).findByRole("combobox", { name: /^Category for/ });
+    await waitFor(() => expect(picker).toHaveTextContent("Shopping › Electronics"));
+    // Only matched rows get a picker.
+    expect(within(dialog).getAllByRole("combobox", { name: /^Category for/ })).toHaveLength(1);
+
+    expect(await confirmAndGetPatch(dialog, onUpdated)).toEqual({
+      account_id: 3, category_id: 5, date: "2026-11-20", description: "Echo Dot (+1 more)",
+      amount_fx: 22.22, exchange_rate: 1, type: "debit", exclude_from_reports: false,
+    });
+  });
+
+  it("respects a manual category change over the suggestion", async () => {
+    suggestBody = { suggestions: [5] };
+    const { dialog, onUpdated } = await openReview();
+    const picker = await within(dialog).findByRole("combobox", { name: /^Category for/ });
+    await waitFor(() => expect(picker).toHaveTextContent("Shopping › Electronics"));
+    await userEvent.click(picker);
+    // Income categories are not offered for a debit.
+    expect(screen.queryByRole("option", { name: "Salary" })).toBeNull();
+    await userEvent.click(await screen.findByRole("option", { name: "Household" }));
+    expect(picker).toHaveTextContent("Shopping › Household");
+
+    const body = await confirmAndGetPatch(dialog, onUpdated) as Record<string, unknown>;
+    expect(body.category_id).toBe(6);
+    expect(body.description).toBe("Echo Dot (+1 more)");
+  });
+
+  it("ignores a suggestion that does not fit the charge type and allows leaving it uncategorized", async () => {
+    suggestBody = { suggestions: [9] };
+    const { dialog, onUpdated } = await openReview();
+    await waitFor(() => expect(callsTo("/api/transactions/suggest-categories", "POST")).toHaveLength(1));
+    expect(within(dialog).getByRole("combobox", { name: /^Category for/ })).toHaveTextContent("Category…");
+    // Left uncategorized: the charge keeps its current category.
+    const body = await confirmAndGetPatch(dialog, onUpdated) as Record<string, unknown>;
+    expect(body.category_id).toBe(7);
   });
 
   it("re-runs detection after a Cloud sync completes, debounced", async () => {
@@ -140,5 +215,30 @@ describe("AmazonImportBanner", () => {
     expect(callsTo("/api/imports/amazon-candidates")).toHaveLength(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(SYNC_DEBOUNCE_MS); });
     expect(callsTo("/api/imports/amazon-candidates")).toHaveLength(2);
+  });
+});
+
+describe("PendingAmazonDialog (shared review list)", () => {
+  it("keeps its review list without category pickers and hands rows to the entry form unchanged", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls.push({ url: String(url), method: "POST", body: undefined });
+      return {
+        ok: true, status: 200, statusText: "OK",
+        json: async () => url === "/api/imports/amazon-match"
+          ? { matches: [], matched_count: 0, scraped_orders: 0, default_account_id: 3 }
+          : {},
+      };
+    }));
+    const onImport = vi.fn();
+    render(<PendingAmazonDialog open onClose={vi.fn()} onImport={onImport} />);
+    await userEvent.type(screen.getByLabelText("Pending Amazon charges"), "Nov 20, 2026{enter}Amazon.com{enter}$22.22");
+    await userEvent.click(screen.getByRole("button", { name: "Match" }));
+    expect(await screen.findByText("no Amazon order found")).toBeInTheDocument();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(callsTo("/api/transactions/suggest-categories", "POST")).toHaveLength(0);
+    await userEvent.click(screen.getByRole("button", { name: "Add 1 to entry form" }));
+    expect(onImport).toHaveBeenCalledWith([
+      { date: "2026-11-20", amount: "22.22", description: "Amazon", type: "debit", account_id: "3" },
+    ]);
   });
 });

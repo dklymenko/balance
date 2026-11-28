@@ -57,7 +57,9 @@ that the charge was the kids' shoes, and categorize it properly.
 Charges that arrive from your bank through Balance Cloud work too: when your
 Amazon card (chosen in Settings) has recent charges that still carry the
 bank's descriptor, the Transactions page offers to match them, and Amazon opens
-only if you click Match now. Confirmed matches replace only the description.
+only if you click Match now. Confirmed matches replace the description with
+the item names, and you can pick each charge's category in the same step
+(pre-filled from how you categorized similar items before).
 
 The matching handles the awkward parts: split shipments, deferred billing, and
 orders that bill days after you place them. You sign in directly on Amazon's
