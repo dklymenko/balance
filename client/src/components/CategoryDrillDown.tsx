@@ -19,6 +19,8 @@ export interface DrillDownRow {
   amount_usd: number;
   category_id: number | null;
   account_name: string;
+  // One part of a split transaction (amount_usd is the part's share).
+  split?: boolean;
 }
 
 export interface DrillDownGroup { key: string; name: string; total: number; rows: DrillDownRow[] }
@@ -100,6 +102,8 @@ export default function CategoryDrillDown({ target, onClose, start, end, account
 
   const groups = target ? groupDrillDown(rows, target, categories) : [];
   const total = groups.reduce((s, g) => s + g.total, 0);
+  // A split transaction can show up once per matching part.
+  const txCount = new Set(rows.map((r) => r.id)).size;
   const showGroupHeaders = groups.length > 1 || (target !== null && drillDownCategoryIds(target, categories).length > 1);
 
   return (
@@ -113,7 +117,7 @@ export default function CategoryDrillDown({ target, onClose, start, end, account
         <SheetHeader className="space-y-0.5 border-b border-border px-4 py-3 pr-12 text-left">
           <SheetTitle className="truncate">{target?.name}</SheetTitle>
           <SheetDescription>
-            {loading ? "Loading…" : `${USD.format(total)} · ${rows.length} transaction${rows.length === 1 ? "" : "s"} · ${rangeLabel}`}
+            {loading ? "Loading…" : `${USD.format(total)} · ${txCount} transaction${txCount === 1 ? "" : "s"} · ${rangeLabel}`}
           </SheetDescription>
         </SheetHeader>
         <div className="min-h-0 flex-1 overflow-y-auto">
@@ -136,10 +140,18 @@ export default function CategoryDrillDown({ target, onClose, start, end, account
                   </div>
                 )}
                 <ul className="divide-y divide-border">
-                  {g.rows.map((r) => (
-                    <li key={r.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
+                  {g.rows.map((r, i) => (
+                    <li key={`${r.id}-${i}`} className="flex items-center justify-between gap-3 px-4 py-2.5">
                       <div className="min-w-0">
-                        <p className="truncate text-sm">{r.description || "--"}</p>
+                        <p className="flex min-w-0 items-center gap-1.5 text-sm">
+                          <span className="truncate">{r.description || "--"}</span>
+                          {r.split && (
+                            <span title="Part of a split transaction: this category's share"
+                              className="shrink-0 rounded border border-violet-300 px-1 text-[10px] leading-4 text-violet-700 dark:border-violet-800 dark:text-violet-300">
+                              Split
+                            </span>
+                          )}
+                        </p>
                         <p className="truncate text-xs text-muted-foreground">{formatDay(r.date)} · {r.account_name}</p>
                       </div>
                       <span className="shrink-0 text-sm tabular-nums">{USD_CENTS.format(r.amount_usd)}</span>

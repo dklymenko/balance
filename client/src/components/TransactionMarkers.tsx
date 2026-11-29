@@ -5,18 +5,15 @@ import { badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { txAmountClass, txSign } from "@/lib/money";
+import type { SplitPart } from "@/lib/splits";
 
 // Row markers for what Balance Cloud replicates onto a Synced Desktop: bank
 // import state (Needs review, Pending, Possible duplicate) and Split
 // Transactions. Ported from Cloud's Transactions page so both editions show
-// the same thing. A Standalone Desktop never sets these, so nothing renders.
+// the same thing. A Standalone Desktop has no bank import, so only its own
+// splits (and Usually split suggestions) render there.
 
-export interface SplitPart {
-  category_id: number | null;
-  category_name: string | null;
-  amount: number;
-  amount_usd: number;
-}
+export type { SplitPart };
 
 export interface MarkedTransaction {
   id: number;
@@ -28,6 +25,7 @@ export interface MarkedTransaction {
   needs_review?: boolean;
   possible_duplicate_of?: string | null;
   splits?: SplitPart[];
+  split_suggestion?: { category_ids: number[] } | null;
 }
 
 type T = (key: string) => string;
@@ -43,9 +41,12 @@ export function splitLabel(tx: MarkedTransaction): string {
 const SPLIT_BADGE = "text-[10px] gap-1 whitespace-nowrap text-violet-700 border-violet-300 dark:text-violet-300 dark:border-violet-800";
 const DUPLICATE_BADGE = "text-[10px] gap-1 whitespace-nowrap text-orange-600 border-orange-300 dark:text-orange-300 dark:border-orange-800";
 
+export const isPossibleDuplicate = (tx: MarkedTransaction) => !!(tx.imported && tx.possible_duplicate_of);
+
 // Needs review and Pending change nothing about the numbers: the row already
-// counts in balances and reports.
-export function ImportBadges({ tx, t }: { tx: MarkedTransaction; t: T }) {
+// counts in balances and reports. `duplicate={false}` leaves the Possible
+// duplicate badge to DuplicateActions.
+export function ImportBadges({ tx, t, duplicate = true }: { tx: MarkedTransaction; t: T; duplicate?: boolean }) {
   return (
     <>
       {tx.needs_review && (
@@ -58,9 +59,8 @@ export function ImportBadges({ tx, t }: { tx: MarkedTransaction; t: T }) {
           <Clock3 className="w-2.5 h-2.5" /> {t("tx.pending")}
         </span>
       )}
-      {tx.imported && tx.possible_duplicate_of && (
-        <span className={cn(badgeVariants({ variant: "outline" }), DUPLICATE_BADGE)}
-          title={`This imported transaction looks like one already in ${tx.account_name ?? "this account"}. Keep or discard it in Balance Cloud.`}>
+      {duplicate && isPossibleDuplicate(tx) && (
+        <span className={cn(badgeVariants({ variant: "outline" }), DUPLICATE_BADGE)}>
           <Copy className="w-2.5 h-2.5" /> {t("tx.possibleDuplicate")}
         </span>
       )}
@@ -113,5 +113,64 @@ export function ApproveButton({ tx, t, onApprove, disabled }: {
       onClick={(e) => { e.stopPropagation(); onApprove(tx); }}>
       <Check className="w-3.5 h-3.5" />
     </Button>
+  );
+}
+
+// Possible duplicate (imported rows only): the badge opens the choice of
+// Keep both or Discard import, as on Cloud.
+export function DuplicateActions({ tx, t, onKeep, onDiscard }: {
+  tx: MarkedTransaction; t: T; onKeep: (tx: MarkedTransaction) => void; onDiscard: (tx: MarkedTransaction) => void;
+}) {
+  if (!isPossibleDuplicate(tx)) return null;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button type="button" title="Choose what to keep"
+          className={cn(badgeVariants({ variant: "outline" }), DUPLICATE_BADGE, "cursor-pointer hover:bg-orange-50 dark:hover:bg-orange-950/30")}>
+          <Copy className="w-2.5 h-2.5" /> {t("tx.possibleDuplicate")}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent className="w-72 space-y-3 p-3" align="start">
+        <p className="text-sm">
+          This imported transaction looks like one already in {tx.account_name ?? "this account"}.
+        </p>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={() => onKeep(tx)}>Keep both</Button>
+          <Button size="sm" variant="ghost" className="text-destructive" onClick={() => onDiscard(tx)}>Discard import</Button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+// The same two actions as inline buttons, for the narrow list.
+export function DuplicateButtons({ tx, onKeep, onDiscard }: {
+  tx: MarkedTransaction; onKeep: (tx: MarkedTransaction) => void; onDiscard: (tx: MarkedTransaction) => void;
+}) {
+  if (!isPossibleDuplicate(tx)) return null;
+  return (
+    <div className="flex items-center gap-2 px-4 pb-2 pl-[4.25rem]">
+      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onKeep(tx)}>Keep both</Button>
+      <Button size="sm" variant="ghost" className="h-7 text-xs text-destructive" onClick={() => onDiscard(tx)}>Discard import</Button>
+    </div>
+  );
+}
+
+// A usually split merchant gets one chip that opens the split dialog with
+// its usual categories (amounts blank).
+export function UsuallySplitChip({ tx, onOpen, disabled, compact }: {
+  tx: MarkedTransaction; onOpen: (tx: MarkedTransaction) => void; disabled?: boolean; compact?: boolean;
+}) {
+  if (!tx.split_suggestion || tx.type === "transfer" || isSplitTx(tx)) return null;
+  return (
+    <button type="button" disabled={disabled}
+      onClick={(e) => { e.stopPropagation(); onOpen(tx); }}
+      aria-label={`Usually split: split ${tx.description || "transaction"}`}
+      className={cn(
+        "inline-flex items-center gap-1 rounded-full border border-dashed border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30",
+        compact ? "whitespace-nowrap px-1.5 text-[10px] leading-4" : "px-2 py-0.5 text-[11px]",
+      )}>
+      <Split className={compact ? "h-2.5 w-2.5" : "h-3 w-3"} /> Usually split
+    </button>
   );
 }

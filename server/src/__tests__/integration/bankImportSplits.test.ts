@@ -154,6 +154,79 @@ describe("bank-imported rows on Desktop", () => {
   });
 });
 
+describe("Usually split suggestion on Desktop", () => {
+  async function splitCostco(app: ReturnType<typeof createApp>, accId: number, a: number, b: number, date: string) {
+    const id = (await request(app).post("/api/transactions").send({
+      account_id: accId, category_id: null, date, description: "COSTCO WHOLESALE #12", amount_fx: 100, exchange_rate: 1, type: "debit",
+    })).body.id as number;
+    await request(app).patch(`/api/transactions/${id}`).send(body(accId, {
+      date, description: "COSTCO WHOLESALE #12", splits: [{ category_id: a, amount: 70 }, { category_id: b, amount: 30 }],
+    }));
+    return id;
+  }
+
+  it("suggests the usual categories on review rows of a merchant split at least half the time, three or more times", async () => {
+    const { db, app, accId, groceries, home, txId } = await setup();
+    for (const d of ["2026-01-05", "2026-02-05"]) await splitCostco(app, accId, groceries, home, d);
+    const fresh = (await request(app).post("/api/transactions").send({
+      account_id: accId, category_id: null, date: "2026-04-01", description: "Costco Wholesale #34", amount_fx: 80, exchange_rate: 1, type: "debit",
+    })).body.id as number;
+    const suggestionOf = async (id: number) =>
+      (await request(app).get("/api/transactions")).body.rows.find((r: { id: number }) => r.id === id).split_suggestion;
+
+    // Two splits out of three Costco rows: not yet usually split.
+    expect(await suggestionOf(fresh)).toBeNull();
+    await splitCostco(app, accId, home, groceries, "2026-03-05");
+    const suggested = await suggestionOf(fresh);
+    expect(suggested).toEqual({ category_ids: [groceries, home] });
+
+    // Only review rows carry one: an already categorized, reviewed row and a split row don't.
+    const listed = (await request(app).get("/api/transactions")).body.rows as { id: number; splits: unknown[]; split_suggestion: unknown }[];
+    expect(listed.find((r) => r.id === txId)!.split_suggestion).toBeNull();
+    expect(listed.filter((r) => r.splits.length > 0).every((r) => r.split_suggestion === null)).toBe(true);
+    // An Unreviewed import of the merchant does, even with a category.
+    db.update(transactions).set({ external_id: "sfin-9", needs_review: true, description: "Costco Wholesale" }).where(eq(transactions.id, txId)).run();
+    expect(await suggestionOf(txId)).toEqual({ category_ids: [groceries, home] });
+  });
+});
+
+describe("possible duplicates on Desktop", () => {
+  it("Keep both clears the flag on an imported row only, with a synced change", async () => {
+    const { db, app, accId } = await setup();
+    const manual = (await request(app).post("/api/transactions").send({
+      account_id: accId, category_id: null, date: "2026-03-10", description: "Costco", amount_fx: 100, exchange_rate: 1, type: "debit",
+    })).body.id as number;
+    const imported = (await request(app).post("/api/transactions").send({
+      account_id: accId, category_id: null, date: "2026-03-10", description: "COSTCO", amount_fx: 100, exchange_rate: 1, type: "debit",
+    })).body.id as number;
+    db.update(transactions).set({ external_id: "sfin-3", possible_duplicate_of: "manual-uuid" }).where(eq(transactions.id, imported)).run();
+
+    changes = [];
+    const kept = await request(app).post(`/api/transactions/${imported}/keep-duplicate`);
+    expect(kept.status).toBe(200);
+    expect(kept.body).toMatchObject({ id: imported, imported: true, possible_duplicate_of: null });
+    expect(changes).toEqual([expect.objectContaining({ entity: "transaction", op: "upsert" })]);
+    expect((await request(app).post(`/api/transactions/${manual}/keep-duplicate`)).status).toBe(400);
+    expect((await request(app).post("/api/transactions/99999/keep-duplicate")).status).toBe(404);
+  });
+
+  it("Discard import deletes only an imported row, syncs the delete and updates the balance", async () => {
+    const { db, app, accId, txId } = await setup();
+    const imported = (await request(app).post("/api/transactions").send({
+      account_id: accId, category_id: null, date: "2026-03-10", description: "COSTCO", amount_fx: 100, exchange_rate: 1, type: "debit",
+    })).body.id as number;
+    db.update(transactions).set({ external_id: "sfin-4", possible_duplicate_of: "x" }).where(eq(transactions.id, imported)).run();
+
+    expect((await request(app).post(`/api/transactions/${txId}/discard-import`)).status).toBe(400);
+    changes = [];
+    expect((await request(app).post(`/api/transactions/${imported}/discard-import`)).status).toBe(204);
+    expect(changes).toEqual([expect.objectContaining({ entity: "transaction", op: "delete" })]);
+    expect(db.select().from(transactions).all().map((r) => r.id)).toEqual([txId]);
+    const acc = (await request(app).get("/api/accounts")).body.find((a: { id: number }) => a.id === accId);
+    expect(acc.balance).toBe(-100);
+  });
+});
+
 describe("migration 0002 on an existing ledger", () => {
   it("adds the bank-import columns with defaults and an empty split table, keeping every row", () => {
     const dir = join(fileURLToPath(import.meta.url), "../../../../src/migrations");
