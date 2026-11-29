@@ -30,9 +30,10 @@ export interface AccountPayload {
   account_type: AccountType;
   liquidity_type: LiquidityType;
   base_currency: string;
-  balance: number;
+  // Opening balance; sent only when creating an account.
+  balance?: number;
   exchange_rate: number;
-  balance_usd: number;
+  balance_usd?: number;
   ticker: string | null;
   shares_quantity: number | null;
   current_price_usd: number | null;
@@ -132,9 +133,10 @@ export default function AccountForm({ open, onClose, onSave, initial, title, isE
         account_type: accountType,
         liquidity_type: liquidityType,
         base_currency: currency,
-        balance: isRSU ? 0 : (isEdit ? initial?.balance ?? nativeBalance : nativeBalance),
+        // The balance is only set on create; the server rejects a changed
+        // balance on an existing account (use Correct balance… instead).
+        ...(isEdit ? {} : { balance: isRSU ? 0 : nativeBalance, balance_usd: isRSU ? 0 : usdEquivalent }),
         exchange_rate: isRSU ? 1 : rate,
-        balance_usd: isRSU ? 0 : usdEquivalent,
         ticker: isRSU ? ticker || null : null,
         shares_quantity: isRSU ? (shares ? Number(shares) : null) : null,
         current_price_usd: isRSU ? (price ? Number(price) : null) : null,
@@ -197,28 +199,32 @@ export default function AccountForm({ open, onClose, onSave, initial, title, isE
           {!isRSU && (
             <>
               <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="balance">Balance ({currency})</Label>
-                  <Input
-                    id="balance"
-                    type="number"
-                    step="0.01"
-                    value={balance}
-                    onChange={(e) => setBalance(e.target.value)}
-                    placeholder="0.00"
-                    required
-                    readOnly={isEdit}
-                    aria-readonly={isEdit}
-                  />
-                  {isEdit && (
-                    <div className="space-y-1.5 pt-1">
-                      <p className="text-xs text-muted-foreground">Balance is calculated from transactions.</p>
-                      <Button type="button" variant="outline" size="sm" onClick={onCorrectBalance}>
-                        Correct balance…
-                      </Button>
-                    </div>
-                  )}
-                </div>
+                {isEdit ? (
+                  // Existing balances come from the ledger; changing one is a
+                  // Correction transaction, never a direct edit.
+                  <div className="space-y-1.5">
+                    <Label>Balance ({currency})</Label>
+                    <p className="flex h-9 items-center text-sm font-medium tabular-nums" aria-label="Current balance">
+                      {nativeBalance.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </p>
+                    <Button type="button" variant="outline" size="sm" onClick={onCorrectBalance}>
+                      Correct balance…
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="balance">Balance ({currency})</Label>
+                    <Input
+                      id="balance"
+                      type="number"
+                      step="0.01"
+                      value={balance}
+                      onChange={(e) => setBalance(e.target.value)}
+                      placeholder="0.00"
+                      required
+                    />
+                  </div>
+                )}
                 <div className="space-y-1.5">
                   <Label htmlFor="currency">Currency</Label>
                   <select
