@@ -125,6 +125,56 @@ describe("archive integrity", () => {
     expect(() => validateArchive(rsu(1, -1))).toThrow(/current_price_usd/);
     expect(() => validateArchive(rsu(1_000_000_000, MAX_CENTS))).toThrow(/market value/);
   });
+
+  it("defaults review state and splits for archives written before they existed", () => {
+    const parsed = validateArchive(archive());
+    expect(parsed.transactions[0]).toMatchObject({ external_id: null, pending: false, needs_review: false, possible_duplicate_of: null });
+    expect(parsed.transaction_splits).toEqual([]);
+  });
+
+  it("keeps bank-import and review state, and clears a duplicate flag that names no archived transaction", () => {
+    const base = archive();
+    const first = { ...base.transactions[0], external_id: "sfin-1", pending: true, needs_review: true };
+    const second = { ...first, id: 2, uuid: "transaction-2", external_id: "sfin-2", pending: false, possible_duplicate_of: "transaction-1" };
+    const third = { ...first, id: 3, uuid: "transaction-3", external_id: null, possible_duplicate_of: "gone" };
+    const parsed = validateArchive({ ...base, transactions: [first, second, third] });
+    expect(parsed.transactions.map((t) => [t.external_id, t.pending, t.needs_review, t.possible_duplicate_of])).toEqual([
+      ["sfin-1", true, true, null], ["sfin-2", false, true, "transaction-1"], [null, true, true, null],
+    ]);
+    expect(() => validateArchive({ ...base, transactions: [first, { ...second, external_id: "sfin-1" }] })).toThrow(/external_id values must be unique/);
+    expect(() => validateArchive({ ...base, transactions: [{ ...first, needs_review: "yes" }] })).toThrow(/needs_review/);
+    expect(() => validateArchive({ ...base, transactions: [{ ...first, external_id: "" }] })).toThrow(/external_id/);
+  });
+
+  it("validates split parts and returns them in position order", () => {
+    const base = archive();
+    const withSplits = (parts: Record<string, unknown>[], over: Record<string, unknown> = {}) => ({
+      ...base,
+      categories: [
+        { id: 1, name: "Food", parent_id: null, kind: "expense" },
+        { id: 2, name: "Salary", parent_id: null, kind: "income" },
+      ],
+      transactions: [{ ...base.transactions[0], ...over }],
+      transaction_splits: parts,
+    });
+    const parsed = validateArchive(withSplits([
+      { transaction_id: 1, category_id: null, amount_fx: 200, amount_usd: 200, position: 5 },
+      { transaction_id: 1, category_id: 1, amount_fx: 300, position: 2 },
+    ]));
+    expect(parsed.transaction_splits).toEqual([
+      { transaction_id: 1, category_id: 1, amount_fx: 300, position: 0 },
+      { transaction_id: 1, category_id: null, amount_fx: 200, position: 1 },
+    ]);
+    const two = (a: number, b: number, category = 1) => [
+      { transaction_id: 1, category_id: category, amount_fx: a, position: 0 },
+      { transaction_id: 1, category_id: null, amount_fx: b, position: 1 },
+    ];
+    expect(() => validateArchive(withSplits(two(300, 201)))).toThrow(/add up/);
+    expect(() => validateArchive(withSplits(two(300, 200), { category_id: 1 }))).toThrow(/cannot also have a category/);
+    expect(() => validateArchive(withSplits(two(300, 200, 2)))).toThrow(/income category/);
+    expect(() => validateArchive(withSplits(two(300, 200, 9)))).toThrow(/missing category/);
+    expect(() => validateArchive(withSplits([{ transaction_id: 9, category_id: null, amount_fx: 500 }]))).toThrow(/missing transaction/);
+  });
 });
 
 describe("sync wire validation", () => {

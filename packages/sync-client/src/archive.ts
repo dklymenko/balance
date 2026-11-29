@@ -4,7 +4,7 @@
 // re-downloaded.
 import { asc, inArray } from "drizzle-orm";
 import {
-  accounts, accountAdjustments, categories, tags, transactions, transactionTags,
+  accounts, accountAdjustments, categories, tags, transactions, transactionSplits, transactionTags,
 } from "./schema.js";
 import type { DB } from "./types.js";
 import { ARCHIVE_FORMAT, ARCHIVE_VERSION, type BalanceArchive } from "@balance/core";
@@ -19,6 +19,11 @@ export function exportArchive(db: DB): BalanceArchive {
   const txTags = txIds.length
     ? db.select().from(transactionTags).where(inArray(transactionTags.transaction_id, txIds)).all()
     : [];
+  const splits = db.select({
+    transaction_id: transactionSplits.transaction_id, category_id: transactionSplits.category_id,
+    amount_fx: transactionSplits.amount_fx, position: transactionSplits.position,
+  }).from(transactionSplits)
+    .orderBy(asc(transactionSplits.transaction_id), asc(transactionSplits.position), asc(transactionSplits.id)).all();
 
   return {
     format: ARCHIVE_FORMAT,
@@ -30,6 +35,7 @@ export function exportArchive(db: DB): BalanceArchive {
     transactions: txs,
     account_adjustments: adj,
     transaction_tags: txTags,
+    transaction_splits: splits,
   };
 }
 
