@@ -1,6 +1,6 @@
 // Builders that turn local rows into wire PushOps (uuid-only, integer cents).
-// The repo layer calls these at mutation time -- inside the same SQLite
-// transaction as the rows they describe -- so the outbox can never disagree
+// The repo layer calls these at mutation time — inside the same SQLite
+// transaction as the rows they describe — so the outbox can never disagree
 // with the ledger.
 import type {
   AccountAdjustOp,
@@ -19,8 +19,8 @@ type TagRow = typeof tags.$inferSelect;
 type TransactionRow = typeof transactions.$inferSelect;
 type AdjustmentRow = typeof accountAdjustments.$inferSelect;
 
-// Balances never cross the wire -- they are recomputed from replicated state
-// on each side under the frozen-delta model.
+// Balances never cross the wire; each side recomputes them from replicated
+// state using the frozen-delta model.
 export function upsertAccountOp(row: AccountRow): UpsertOp {
   return {
     op_id: newUuid(),

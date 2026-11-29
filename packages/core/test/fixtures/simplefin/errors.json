@@ -1,0 +1,16 @@
+{
+  "errors": ["Connection to Example Credit Union may need attention. Visit SimpleFIN to fix it.", 42],
+  "accounts": [
+    {
+      "org": { "name": "Example Credit Union" },
+      "id": "ACT-chk-0001",
+      "name": "Everyday Checking",
+      "currency": "USD",
+      "balance": "1500.00",
+      "balance-date": 1795672800,
+      "transactions": [
+        { "id": "TRN-1001", "posted": 1795176000, "amount": "-33.29", "description": "COFFEE ROASTERS #12" }
+      ]
+    }
+  ]
+}

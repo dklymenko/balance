@@ -1,4 +1,4 @@
-// Sync engine: single-flight loop -- push outbox in ≤200-op
+// Sync engine: single-flight loop — push outbox in ≤200-op
 // batches, pull until has_more=false, recompute + notify. Triggers live in
 // the app layer (foreground, connectivity regained, 3s-debounced local
 // mutation, pull-to-refresh, background task); the engine only knows how to
@@ -90,8 +90,7 @@ export class SyncEngine {
       this.setStatus({ state: "idle", lastSyncAt: new Date().toISOString(), pending: this.pending() });
     } catch (err) {
       if (err instanceof SyncApiError && err.status === 401) {
-        // Freeze: outbox preserved; op_ids make post-re-auth replay
-        // idempotent after authentication resumes.
+        // Freeze: outbox preserved; op_ids make post-re-auth replay idempotent.
         this.setStatus({ state: "auth_required", lastSyncAt, pending: this.pending() });
         return;
       }

@@ -1,23 +1,20 @@
-// @balance/core finance: Balance's shared integer-cents money convention (see
-// server/src/lib/finance.ts for the dollars-API boundary helpers).
+// @balance/core finance: the integer-cents money convention shared by every
+// Balance edition (see also server/src/lib/finance.ts for the dollars-API
+// boundary helpers).
 //
 // Money is stored as integer cents so balances stay exact (no float drift
 // like 0.1 + 0.2 = 0.30000000000000004, and SUM() over cents is exact).
-// There is no dollars-speaking HTTP boundary in this package:
+// Unlike the server editions there is no dollars-speaking HTTP boundary here:
 // the repo layer, the sync wire format, and the DB all use cents. Conversion
 // happens only at the UI edge (parse on input, format on display).
 
 export type TransactionType = "debit" | "credit" | "transfer";
 export type TransferDirection = "out" | "in";
 
-// The widest money magnitude Balance persists, in integer cents (+/- $1
-// trillion). Every stored cents value must stay inside this range AND inside
-// the JavaScript safe-integer range: past 2^53 a "number" is no longer an
-// exact integer, and SQLite then stores it in an integer column with REAL
-// affinity, which silently ends the exact-cents guarantee the whole ledger
-// rests on. The archive validator and every server write path share this one
-// definition so a value the API accepts can always be re-imported.
-export const MAX_CENTS = 100_000_000_000_000;
+// PostgreSQL stores every persisted money field as a signed 32-bit integer.
+// Keep the shared validator aligned with that physical limit so an accepted
+// wire or archive value can always be written without a database overflow.
+export const MAX_CENTS = 2_147_483_647;
 
 export function isStorableCents(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && Math.abs(value) <= MAX_CENTS;
@@ -61,8 +58,8 @@ export function parseAmountToCents(raw: string): number | null {
   return toCents(n);
 }
 
-// Display formatting. Fall back to a plain fixed-point string if the runtime
-// does not recognize a currency code.
+// Display formatting. Hermes ships full Intl on iOS; fall back to a plain
+// fixed-point string if a currency code is unknown.
 export function formatCents(cents: number, currency = "USD"): string {
   try {
     return new Intl.NumberFormat("en-US", {

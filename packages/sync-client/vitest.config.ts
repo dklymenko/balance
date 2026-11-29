@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { defineConfig } from "vitest/config";
 
 // The worktree symlinks node_modules from the main checkout, so npm workspace
-// linking cannot resolve @balance/core -- alias it straight to source.
+// linking cannot resolve @balance/core — alias it straight to source.
 // better-sqlite3 is resolved from THIS package's node_modules and aliased by
 // absolute path so drizzle-orm (hoisted elsewhere) finds the same binary.
 const require = createRequire(import.meta.url);

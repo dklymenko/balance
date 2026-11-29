@@ -1,0 +1,22 @@
+{
+  "errors": [],
+  "accounts": [
+    {
+      "org": { "name": "Example Credit Union", "domain": "example-cu.test" },
+      "id": "ACT-chk-0001",
+      "name": "Everyday Checking",
+      "currency": "USD",
+      "balance": "1523.07",
+      "available-balance": "1498.07",
+      "balance-date": 1795672800
+    },
+    {
+      "org": { "domain": "card.example.test" },
+      "id": "ACT-cc-0002",
+      "name": "Rewards Card",
+      "currency": "",
+      "balance": "-842.10",
+      "balance-date": 1795672800
+    }
+  ]
+}

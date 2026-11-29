@@ -1,8 +1,8 @@
-// Enrollment + mode transitions. Three wizard branches:
+// Enrollment + mode transitions (plan Part 4). Three wizard branches:
 //   (a) local data + empty household  → uuid-preserving import, adopt cursor
-//   (b) fresh device                  → snapshot hydration, adopt cursor
-//   (c) local data + non-empty cloud  → "replace local data" or abort
-// No merge in v1 -- the empty-household rule makes silent re-merge impossible
+//   (b) fresh phone (member #2)       → snapshot hydration, adopt cursor
+//   (c) local data + non-empty cloud  → "replace phone data" or abort
+// No merge in v1 — the empty-household rule makes silent re-merge impossible
 // by design.
 import { newUuid } from "./uuid.js";
 import type { DB, Tx } from "./types.js";
@@ -28,10 +28,8 @@ function beginEnrollment(db: DB): string {
 
 function abortEnrollment(db: DB): void {
   db.transaction((tx: Tx) => {
-    // Keep operations created while the upload/snapshot was in flight. They
-    // prove the ledger changed after the caller's safety backup and prevent a
-    // same-attempt replacement from discarding unprotected edits. The next
-    // upload starts from a fresh backup + full archive and clears them there.
+    // Preserve operations made while enrollment was in flight. Their presence
+    // prevents a later replacement from discarding post-backup edits.
     deleteSyncValue(tx, "cursor");
     deleteSyncValue(tx, "client_id");
     setSyncValue(tx, "mode", "local");
@@ -64,9 +62,7 @@ function mergeSnapshotRows(
 ): void {
   for (const row of rows) {
     target.set(row.uuid, row);
-    if (target.size > limit) {
-      throw new Error(`Cloud snapshot ${label} exceeds the ${limit} row limit`);
-    }
+    if (target.size > limit) throw new Error(`Cloud snapshot ${label} exceeds the ${limit} row limit`);
   }
 }
 
@@ -85,12 +81,7 @@ export async function completeSnapshot(api: SyncApi): Promise<SnapshotResponse> 
     mergeSnapshotRows(rows.categories, snapshot.categories, SNAPSHOT_ROW_LIMITS.categories, "categories");
     mergeSnapshotRows(rows.tags, snapshot.tags, SNAPSHOT_ROW_LIMITS.tags, "tags");
     mergeSnapshotRows(rows.transactions, snapshot.transactions, SNAPSHOT_ROW_LIMITS.transactions, "transactions");
-    mergeSnapshotRows(
-      rows.account_adjustments,
-      snapshot.account_adjustments,
-      SNAPSHOT_ROW_LIMITS.account_adjustments,
-      "account adjustments",
-    );
+    mergeSnapshotRows(rows.account_adjustments, snapshot.account_adjustments, SNAPSHOT_ROW_LIMITS.account_adjustments, "account adjustments");
   };
   mergePage(page);
   let previousAfter = -1;
@@ -118,14 +109,14 @@ export async function completeSnapshot(api: SyncApi): Promise<SnapshotResponse> 
 }
 
 // Branch (a): migrate the local ledger up. The server must answer 409 for a
-// non-empty household -- the wizard then offers branch (c) or aborting.
+// non-empty household — the wizard then offers branch (c) or aborting.
 export async function enrollWithLocalData(db: DB, api: SyncApi): Promise<void> {
   const clientId = beginEnrollment(db);
   try {
     const archive = exportArchive(db);
     const { cursor } = await api.importArchive(archive);
-    // Mutations made after export are already queued and will push once cloud
-    // mode becomes visible in the same atomic state transition.
+    // Mutations made after export are queued and push once cloud mode becomes
+    // visible in the same atomic state transition.
     enterCloudMode(db, cursor, clientId);
   } catch (error) {
     abortEnrollment(db);
@@ -149,7 +140,7 @@ export async function enrollFresh(db: DB, api: SyncApi): Promise<void> {
   }
 }
 
-// Branch (c): user chose "Replace local data with cloud data". The caller is
+// Branch (c): user chose "Replace phone data with cloud data". The caller is
 // responsible for archiving the DB file aside first (app layer, file copy).
 export async function replaceLocalWithCloud(db: DB, api: SyncApi): Promise<void> {
   if (outboxCount(db) > 0) {
@@ -168,8 +159,8 @@ export async function replaceLocalWithCloud(db: DB, api: SyncApi): Promise<void>
   }
 }
 
-// On a crash, enrollment has not yet reached its single atomic commit. The
-// local ledger is therefore authoritative and can safely return to local mode.
+// On a crash, enrollment has not reached its single atomic commit. The local
+// ledger is therefore authoritative and can safely return to local mode.
 export function recoverInterruptedEnrollment(db: DB): boolean {
   const mode = db.select().from(syncState).all().find((row) => row.key === "mode")?.value;
   if (mode !== "enrolling") return false;
@@ -191,7 +182,7 @@ export function wipeLedger(db: DB): void {
 }
 
 // Settings → Disconnect: engine has already made its final push attempt.
-// All data is kept; re-linking later means replace-or-reset.
+// All data kept; re-linking later means replace-or-reset (plan Part 4).
 export function disconnect(db: DB): void {
   clearOutbox(db);
   deleteSyncValue(db, "cursor");

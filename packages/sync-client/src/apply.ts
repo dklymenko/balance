@@ -1,12 +1,11 @@
 // Applies pulled changes and snapshots to the local DB. Each page commits in
-// ONE SQLite transaction together with the cursor write -- kill the app
+// ONE SQLite transaction together with the cursor write — kill the app
 // between apply and cursor persist and the page simply replays because upserts
 // are idempotent by uuid.
 //
 // Apply order: accounts → categories (parents first) → tags → transactions
 // (+tag links) → adjustments; deletes in reverse. Deleting an account fires
-// the local ON DELETE CASCADE, mirroring the server cascade -- "cascades
-// replicate as cascades".
+// the local ON DELETE CASCADE, mirroring the server cascade.
 import { eq, inArray, ne } from "drizzle-orm";
 import {
   accounts, accountAdjustments, categories, syncConflicts, syncOutbox, tags, transactions, transactionTags,
@@ -14,7 +13,7 @@ import {
 } from "./schema.js";
 import type { DB, DbExecutor, Tx } from "./types.js";
 import {
-  isStorableCents, SyncWireError,
+  validateEntityData,
   type PullChange, type PullUpsertChange, type SnapshotResponse, type SyncEntity,
 } from "@balance/core";
 import { recomputeAccounts } from "./recompute.js";
@@ -36,83 +35,6 @@ function numOrNull(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-const ACCOUNT_TYPES = new Set(["Cash", "Checking", "Savings", "CC", "Investment", "Roth401k", "401k", "HSA", "Asset-NonLiquid", "RSU"]);
-const LIQUIDITY_TYPES = new Set(["Liquid", "Invested", "Locked"]);
-const CATEGORY_KINDS = new Set(["income", "expense", "both"]);
-const MAX_TEXT = 10_000;
-
-function validText(value: unknown, max = MAX_TEXT): value is string {
-  return typeof value === "string" && value.length <= max;
-}
-
-function validUuid(value: unknown, nullable = false): boolean {
-  return (nullable && value === null) || (typeof value === "string" && value.length > 0 && value.length <= 64);
-}
-
-function validNumber(value: unknown, max = 1e9, min = 0): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
-}
-
-function validCents(value: unknown): value is number {
-  return isStorableCents(value);
-}
-
-function validDate(value: unknown): value is string {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [year, month, day] = value.split("-").map(Number);
-  const parsed = new Date(Date.UTC(year, month - 1, day));
-  return parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day;
-}
-
-function validNullableText(value: unknown, max = MAX_TEXT): boolean {
-  return value === null || validText(value, max);
-}
-
-function validNullableNumber(value: unknown, max = 1e9): boolean {
-  return value === null || validNumber(value, max);
-}
-
-function assertData(entity: SyncEntity, data: Record<string, unknown>): void {
-  const fail = (message: string): never => { throw new SyncWireError(`${entity} payload ${message}`); };
-  if (entity === "account") {
-    if (!validText(data.name, 200) || data.name.trim().length === 0) fail("has an invalid name");
-    if (typeof data.account_type !== "string" || !ACCOUNT_TYPES.has(data.account_type)) fail("has an invalid account_type");
-    if (typeof data.base_currency !== "string" || !/^[A-Z]{3}$/.test(data.base_currency)) fail("has an invalid base_currency");
-    if (typeof data.liquidity_type !== "string" || !LIQUIDITY_TYPES.has(data.liquidity_type)) fail("has an invalid liquidity_type");
-    if (!validNumber(data.exchange_rate, 1e9, Number.MIN_VALUE)) fail("has an invalid exchange_rate");
-    if (!validNullableText(data.ticker, 32) || !validNullableNumber(data.shares_quantity) ||
-        !(data.current_price_usd === null || (validCents(data.current_price_usd) && data.current_price_usd >= 0)) ||
-        !(data.sort_order === null || Number.isSafeInteger(data.sort_order)) || !validNullableText(data.notes)) fail("has invalid optional fields");
-    if (data.account_type === "RSU" && typeof data.shares_quantity === "number" && typeof data.current_price_usd === "number" &&
-        !validCents(Math.round(data.shares_quantity * data.current_price_usd))) fail("has an unrepresentable market value");
-    if (typeof data.is_default !== "boolean" || typeof data.is_active !== "boolean" || typeof data.exclude_from_reports !== "boolean") fail("has invalid flags");
-  } else if (entity === "category") {
-    if (!validText(data.name, 200) || data.name.trim().length === 0 || !validUuid(data.parent_uuid, true) ||
-        typeof data.kind !== "string" || !CATEGORY_KINDS.has(data.kind)) fail("is invalid");
-  } else if (entity === "tag") {
-    if (!validText(data.name, 200) || data.name.trim().length === 0) fail("has an invalid name");
-  } else if (entity === "transaction") {
-    if (!validUuid(data.account_uuid) || !validUuid(data.category_uuid, true) || !validDate(data.date) ||
-        !validText(data.description) || !validCents(data.amount_fx) || (data.amount_fx as number) <= 0 ||
-        !validNumber(data.exchange_rate, 1e9, Number.MIN_VALUE) ||
-        (data.type !== "debit" && data.type !== "credit" && data.type !== "transfer") ||
-        typeof data.exclude_from_reports !== "boolean") fail("is invalid");
-    const isTransfer = data.type === "transfer";
-    if (isTransfer !== (typeof data.transfer_group_id === "string" && data.transfer_group_id.length > 0 && data.transfer_group_id.length <= 64) ||
-        isTransfer !== (data.transfer_direction === "out" || data.transfer_direction === "in")) fail("has inconsistent transfer metadata");
-    if (!Array.isArray(data.tag_uuids) || data.tag_uuids.length > 1_000 || !data.tag_uuids.every((uuid) => validUuid(uuid)) ||
-        new Set(data.tag_uuids).size !== data.tag_uuids.length) fail("has invalid tag references");
-    if (!validCents(Math.round((data.amount_fx as number) * (data.exchange_rate as number)))) {
-      fail("has an unrepresentable amount_fx x exchange_rate");
-    }
-  } else {
-    if (!validUuid(data.account_uuid) || !validCents(data.old_balance) || !validCents(data.new_balance) ||
-        !validText(data.reason) || data.reason.trim().length === 0) fail("is invalid");
-  }
-  if (!validText(data.created_at, 64)) fail("has an invalid created_at");
-  if ((entity === "account" || entity === "transaction") && !validText(data.updated_at, 64)) fail("has an invalid updated_at");
-}
-
 function accountIdByUuid(exec: DbExecutor, uuid: string): number | null {
   return exec.select({ id: accounts.id }).from(accounts).where(eq(accounts.uuid, uuid)).get()?.id ?? null;
 }
@@ -121,7 +43,7 @@ function categoryIdByUuid(exec: DbExecutor, uuid: string | null): number | null 
   return exec.select({ id: categories.id }).from(categories).where(eq(categories.uuid, uuid)).get()?.id ?? null;
 }
 
-// An applied upsert fully overwrites the row's syncable fields (LWW) --
+// An applied upsert fully overwrites the row's syncable fields (LWW) —
 // balances stay local-computed.
 function applyAccountUpsert(exec: DbExecutor, uuid: string, d: Record<string, unknown>): number {
   const values = {
@@ -153,13 +75,10 @@ function applyAccountUpsert(exec: DbExecutor, uuid: string, d: Record<string, un
       .all();
     accountId = row.id;
   }
-  // The local API guarantees at most one default. Cloud account changes are
-  // independent LWW records, so two devices can briefly nominate different
-  // defaults. Resolve that conflict in sequence order while applying a page;
-  // every replica then makes the same last-change-wins choice.
+  // Account changes are independent LWW records. If two devices nominate
+  // different defaults, sequence order deterministically keeps the last one.
   if (values.is_default) {
-    exec.update(accounts).set({ is_default: false })
-      .where(ne(accounts.id, accountId)).run();
+    exec.update(accounts).set({ is_default: false }).where(ne(accounts.id, accountId)).run();
   }
   return accountId;
 }
@@ -192,7 +111,7 @@ function applyTagUpsert(exec: DbExecutor, uuid: string, d: Record<string, unknow
 function applyTransactionUpsert(exec: DbExecutor, uuid: string, d: Record<string, unknown>): number[] {
   const accountId = accountIdByUuid(exec, str(d.account_uuid));
   // Parent missing locally: the account's delete wins server-side and its
-  // tombstone reaches us in this or a later page -- dropping the upsert is the
+  // tombstone reaches us in this or a later page — dropping the upsert is the
   // converged outcome.
   if (accountId == null) return [];
   const values = {
@@ -310,7 +229,7 @@ function applyDelete(exec: DbExecutor, entity: SyncEntity, uuid: string): number
 const UPSERT_ORDER: SyncEntity[] = ["account", "category", "tag", "transaction", "account_adjustment"];
 
 function applyUpsert(exec: DbExecutor, change: PullUpsertChange): number[] {
-  assertData(change.entity, change.data);
+  validateEntityData(change.entity, change.data);
   switch (change.entity) {
     case "account":
       return [applyAccountUpsert(exec, change.uuid, change.data)];
@@ -374,12 +293,12 @@ export function hydrateFromSnapshot(
       tx.delete(syncOutbox).run();
       tx.delete(syncConflicts).run();
     }
-    for (const row of snapshot.accounts) { assertData("account", row); applyAccountUpsert(tx, row.uuid, row); }
+    for (const row of snapshot.accounts) { validateEntityData("account", row); applyAccountUpsert(tx, row.uuid, row); }
     const cats = [...snapshot.categories.filter((c) => !c.parent_uuid), ...snapshot.categories.filter((c) => c.parent_uuid)];
-    for (const row of cats) { assertData("category", row); applyCategoryUpsert(tx, row.uuid, row); }
-    for (const row of snapshot.tags) { assertData("tag", row); applyTagUpsert(tx, row.uuid, row); }
-    for (const row of snapshot.transactions) { assertData("transaction", row); applyTransactionUpsert(tx, row.uuid, row); }
-    for (const row of snapshot.account_adjustments) { assertData("account_adjustment", row); applyAdjustmentUpsert(tx, row.uuid, row); }
+    for (const row of cats) { validateEntityData("category", row); applyCategoryUpsert(tx, row.uuid, row); }
+    for (const row of snapshot.tags) { validateEntityData("tag", row); applyTagUpsert(tx, row.uuid, row); }
+    for (const row of snapshot.transactions) { validateEntityData("transaction", row); applyTransactionUpsert(tx, row.uuid, row); }
+    for (const row of snapshot.account_adjustments) { validateEntityData("account_adjustment", row); applyAdjustmentUpsert(tx, row.uuid, row); }
     const ids = tx.select({ id: accounts.id }).from(accounts).all().map((r) => r.id);
     recomputeAccounts(tx, ids);
     setCursor(tx, snapshot.cursor);

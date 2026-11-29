@@ -1,5 +1,5 @@
 // Canonical frozen-delta balance model. The server-side SQL
-// recompute (server/src/lib/recompute.ts) must stay equivalent to this: sync
+// recompute (services/recompute.ts) must stay equivalent to this: sync
 // convergence depends on every replica computing identical balances from
 // the same rows. Pinned by the sync-client convergence suite.
 //
@@ -35,11 +35,8 @@ export function contribution(tx: BalanceTxRow): number {
   return 0;
 }
 
-// Native-currency balance in cents. Integer sum over integers -- exact.
+// Native-currency balance in cents. Integer sum over integers — exact.
 export function computeBalance(txs: BalanceTxRow[], adjs: BalanceAdjRow[]): number {
-  // Sum in BigInt so an adversarial but ultimately cancelling set cannot lose
-  // integer precision before the final range check. This also keeps validation
-  // independent of row order, which is required for replica convergence.
   let total = 0n;
   for (const tx of txs) {
     if (!isStorableCents(tx.amount_fx)) throw new RangeError("transaction amount is outside the supported money range");

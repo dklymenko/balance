@@ -1,6 +1,7 @@
-// UUID source with an injectable implementation. Modern Node and Electron use
-// WebCrypto's randomUUID on globalThis; tests or future runtimes can install a
-// compatible implementation without coupling the sync layer to a platform.
+// Uuid source with an injectable implementation: Node (tests) has WebCrypto's
+// randomUUID on globalThis; Hermes does not, so the app entry point installs
+// expo-crypto's implementation at startup (see app/_layout.tsx). Kept out of
+// the repo layer so importing repo code never drags in an Expo native module.
 
 let impl: (() => string) | null =
   typeof globalThis.crypto?.randomUUID === "function"
@@ -12,6 +13,6 @@ export function setUuidSource(fn: () => string) {
 }
 
 export function newUuid(): string {
-  if (!impl) throw new Error("uuid source not configured -- call setUuidSource() at startup");
+  if (!impl) throw new Error("uuid source not configured — call setUuidSource() at startup");
   return impl();
 }
