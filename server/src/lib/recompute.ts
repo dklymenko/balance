@@ -1,7 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { accounts, accountAdjustments, transactions } from "../db/schema.js";
 import type { DrizzleDB } from "../db/types.js";
-import { assertStorableCents } from "./finance.js";
+import { assertLedgerAggregateCents } from "./finance.js";
 
 // Canonical frozen-delta balance recompute:
 //
@@ -44,10 +44,12 @@ export function recomputeAccountBalance(db: DrizzleDB, accountId: number): void 
 
   // This is the single writer of both balance columns, so it is also the one
   // place that can refuse a ledger whose totals no longer fit exact integer
-  // cents. Throwing rolls the enclosing transaction back, which leaves the
-  // stored balance untouched rather than replacing it with a float.
-  const balance = assertStorableCents(Number(txSum.c) + Number(adjSum.c), "account balance");
-  const balanceUsd = assertStorableCents(
+  // cents. Balances are aggregates, so they use the ledger bound rather than
+  // the per-value MAX_CENTS (see finance.ts). Throwing rolls the enclosing
+  // transaction back, which leaves the stored balance untouched rather than
+  // replacing it with a float.
+  const balance = assertLedgerAggregateCents(Number(txSum.c) + Number(adjSum.c), "account balance");
+  const balanceUsd = assertLedgerAggregateCents(
     Math.round(balance * acct.exchange_rate),
     "account balance x exchange_rate",
   );

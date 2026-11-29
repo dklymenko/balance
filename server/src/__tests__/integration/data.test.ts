@@ -199,7 +199,7 @@ describe("POST /api/data/import", () => {
     expect((await as(app, H).get("/api/data/export")).body.accounts).toHaveLength(0);
   });
 
-  it("rejects an archive whose aggregate balance exceeds the supported range", async () => {
+  it("rejects an archive amount above MAX_CENTS (the Cloud storage limit)", async () => {
     const { app } = await makeApp();
     const bad = archive();
     bad.accounts[0].balance = 0;
@@ -211,9 +211,9 @@ describe("POST /api/data/import", () => {
       category_id: null,
       date: "2026-01-05",
       description: `large credit ${id}`,
-      amount_fx: 100_000_000_000_000,
+      amount_fx: 2_147_483_648,
       exchange_rate: 1,
-      amount_usd: 100_000_000_000_000,
+      amount_usd: 2_147_483_648,
       type: "credit",
       exclude_from_reports: false,
     }));
@@ -222,7 +222,7 @@ describe("POST /api/data/import", () => {
     const res = await as(app, H).post("/api/data/import").send(bad);
     expect(res.status).toBe(400);
     expect(res.body.imported).toBe(0);
-    expect(res.body.error).toMatch(/supported money range/i);
+    expect(res.body.error).toMatch(/integer cents/i);
     expect((await as(app, H).get("/api/data/export")).body.accounts).toHaveLength(0);
   });
 
