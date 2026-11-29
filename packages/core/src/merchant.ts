@@ -1,5 +1,5 @@
-// Pure merchant-memory helpers; the database read lives in the server layer
-// (server/src/lib/autoCategorize.ts mirrors this normalization).
+// Pure merchant-memory helpers shared by every edition; the DB read lives in
+// each edition's data layer (server lib/autoCategorize.ts mirrors this).
 
 // Bank descriptors carry per-charge noise (store numbers, auth codes, dates:
 // "STARBUCKS #1234 SEATTLE" vs "STARBUCKS #0987 SEATTLE"); the letters are the
@@ -11,7 +11,7 @@ export function normalizeMerchant(description: string): string {
 // One suggestion (category id or null) per input description, by exact
 // normalized-merchant match against the ledger's history. Exact-only on
 // purpose: a wrong guess costs the user more than no guess. `history` must be
-// ordered newest-first -- the first hit per merchant is the most recent usage,
+// ordered newest-first — the first hit per merchant is the most recent usage,
 // which is also the better signal when a merchant was re-categorized.
 export function suggestFromHistory(
   history: { description: string; category_id: number | null }[],

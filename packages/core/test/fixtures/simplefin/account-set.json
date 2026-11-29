@@ -1,0 +1,48 @@
+{
+  "errors": [],
+  "accounts": [
+    {
+      "org": { "name": "Example Credit Union", "domain": "example-cu.test", "sfin-url": "https://bridge.example.test/simplefin" },
+      "id": "ACT-chk-0001",
+      "name": "Everyday Checking",
+      "currency": "USD",
+      "balance": "1523.07",
+      "available-balance": "1498.07",
+      "balance-date": 1795672800,
+      "transactions": [
+        { "id": "TRN-1001", "posted": 1795176000, "amount": "-33.29", "description": "COFFEE ROASTERS #12", "payee": "Coffee Roasters" },
+        { "id": "TRN-1002", "posted": 1795275000, "amount": "2500.00", "description": "PAYROLL   ACME\n INC", "payee": "" },
+        { "id": "TRN-1003", "posted": 0, "transacted_at": 1795318200, "amount": "-50.00", "description": "THE BISTRO", "pending": true },
+        { "id": "TRN-1004", "posted": 1795456800, "amount": "-12.5", "description": "<b>AMAZON</b>&amp; MKTP<br/>US*AB12" },
+        { "id": "TRN-1005", "posted": 1795510800, "amount": "-120.00", "description": "CHECK 1043", "memo": "Rent  November", "extra": { "check_number": 1043 } },
+        { "id": "TRN-1006", "posted": 1795510800, "amount": "-5.00", "description": "", "extra": { "memo": "ATM fee" } },
+        { "posted": 1795510800, "amount": "-9.99", "description": "MYSTERY ROW WITHOUT ID" },
+        { "id": "", "posted": 1795510800, "amount": "-9.99", "description": "MYSTERY ROW WITH EMPTY ID" },
+        { "id": "TRN-1008", "posted": 1795510800, "amount": "-12.345", "description": "THREE DECIMALS" },
+        { "id": "TRN-1009", "posted": 1795510800, "amount": "99999999999.00", "description": "TOO LARGE" },
+        { "id": "TRN-1010", "posted": 1795176000, "transacted_at": 1795046400, "amount": "+15.00", "description": "REFUND" },
+        { "id": "TRN-1011", "posted": 0, "amount": "-1.00", "description": "NO DATES AT ALL" }
+      ]
+    },
+    {
+      "org": { "domain": "card.example.test" },
+      "id": "ACT-cc-0002",
+      "name": "Rewards Card",
+      "currency": "usd",
+      "balance": "-842.10",
+      "balance-date": 1795672800,
+      "transactions": [
+        { "id": "TRN-2001", "posted": 0, "transacted_at": 1795649400, "amount": "-60.00", "description": "GAS STATION 88", "pending": true }
+      ]
+    },
+    {
+      "org": { "name": "Example Rewards" },
+      "id": "ACT-pts-0003",
+      "name": "Points",
+      "currency": "https://rewards.example.test/points",
+      "balance": "1200",
+      "balance-date": 1795672800,
+      "transactions": []
+    }
+  ]
+}

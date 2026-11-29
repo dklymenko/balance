@@ -221,6 +221,27 @@ Issues and security reports are welcome. Code contributions are not currently
 accepted. Please report vulnerabilities privately as described in
 [SECURITY.md](./SECURITY.md).
 
+### Shared code
+
+`packages/core/src` and `packages/sync-client/src` are shared with Balance
+Cloud. Each repository keeps its own copy and neither depends on the other at
+build time, so the copies are pinned by
+`packages/shared-code.sha256.json`, a manifest of SHA-256 hashes for every
+shared source file. `npm run shared:check` (part of `npm run verify` and a CI
+step) fails if any shared file is changed, added, or removed without updating
+the manifest.
+
+To change shared code:
+
+1. Make the same change to the shared sources in both repositories. The
+   copies should be byte-identical; any deliberate difference needs the
+   owner's approval.
+2. Run `npm run shared:write` in each repository to regenerate the manifest.
+3. Land both changes together, with the manifest update in the same pull
+   request as the source change on each side.
+
+Package metadata (`package.json`) and tests are outside the manifest.
+
 ## License
 
 Balance is source-available under the

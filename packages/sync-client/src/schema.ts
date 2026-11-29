@@ -10,10 +10,14 @@ import {
   type AnySQLiteColumn,
 } from "drizzle-orm/sqlite-core";
 
-// Canonical device-local schema for synchronized Balance ledgers: application
-// rows carry stable UUIDs, and the sync_state / sync_outbox / sync_conflicts
-// tables track replication. Keeping these definitions in one package gives
-// every local replica identical foreign-key cascade rules.
+// The canonical device-local schema for Balance replicas: tenancy-free local
+// tables plus sync metadata, including a uuid on each replicated entity
+// (generated locally from day one and adopted by the server on enrollment),
+// transfer_direction, and the sync_state / sync_outbox / sync_conflicts
+// bookkeeping tables. This package OWNS these definitions so every replica's
+// FK cascade rules are identical by construction ("cascades replicate as
+// cascades"); editions re-export from here and add their edition-specific
+// tables (settings, amazon_orders) in their own schema files.
 
 export type AccountType =
   | "Cash"
@@ -44,7 +48,7 @@ const isoNow = () => sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`;
 // Money is stored as integer cents (see core/finance.ts). exchange_rate and
 // shares_quantity are genuine fractions, so they stay floating point.
 // balance/balance_usd are DERIVED under the frozen-delta model: every write
-// flows through recomputeAccountBalance() in the repo layer -- never assign
+// flows through recomputeAccountBalance() in the repo layer — never assign
 // them directly.
 export const accounts = sqliteTable("accounts", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -127,8 +131,9 @@ export const transactions = sqliteTable("transactions", {
 
   // Links the two legs of a transfer (same uuid on both rows).
   transfer_group_id: text("transfer_group_id"),
-  // Explicit leg direction: row order cannot survive uuid-based replication.
-  // Null on legacy lone legs; such rows contribute 0 to the balance.
+  // Explicit leg direction: server row ids cannot survive uuid replication, so
+  // the source and destination legs must not be inferred from row order. Null
+  // on legacy lone legs; such rows contribute 0 to the balance.
   transfer_direction: text("transfer_direction").$type<TransferDirection>(),
 
   // When true, omitted from all reports but still in the ledger and balances.
@@ -138,7 +143,7 @@ export const transactions = sqliteTable("transactions", {
   updated_at: text("updated_at").notNull().default(isoNow()),
 }, (table) => [
   unique("transactions_uuid_unique").on(table.uuid),
-  // The canonical balance recompute is a per-account SUM on every mutation --
+  // The canonical balance recompute is a per-account SUM on every mutation, so
   // keep it indexed.
   index("transactions_account_idx").on(table.account_id),
   index("transactions_date_idx").on(table.date),
@@ -174,7 +179,7 @@ export const transactionTags = sqliteTable(
 
 // Sync bookkeeping. sync_state is a kv store: mode ('local' |
 // 'cloud'), cursor, client_id, household info. Kept separate from settings so
-// "replace local data" flows can reason about sync state independently.
+// "replace phone data" flows can reason about sync state independently.
 export const syncState = sqliteTable("sync_state", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
@@ -194,8 +199,8 @@ export const syncOutbox = sqliteTable("sync_outbox", {
   last_error: text("last_error"),
 });
 
-// Rejected/overwritten ops surfaced in the Activity screen -- LWW conflicts
-// are made visible, not prevented.
+// Rejected/overwritten ops surfaced in the Activity screen. LWW conflicts are
+// made visible rather than silently hidden.
 export const syncConflicts = sqliteTable("sync_conflicts", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   entity: text("entity").notNull(),

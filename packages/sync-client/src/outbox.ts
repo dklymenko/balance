@@ -1,6 +1,6 @@
 // Outbox: local mutations queue here (cloud mode only) and drain via the sync
 // engine in arrival order. Enqueued inside the same SQLite transaction as the
-// ledger writes they describe -- a crash can never leave rows without their
+// ledger writes they describe — a crash can never leave rows without their
 // ops or ops without their rows.
 import { inArray, sql } from "drizzle-orm";
 import { syncOutbox } from "./schema.js";
@@ -37,7 +37,7 @@ export interface PendingOp {
 }
 
 // Oldest first: the queue replays in the order the user made the edits.
-// rowid, not created_at -- ops enqueued within the same millisecond must still
+// rowid, not created_at — ops enqueued within the same millisecond must still
 // drain in insertion order (an account upsert must reach the server before
 // the transaction that references it).
 export function pendingOps(exec: DbExecutor, limit: number): PendingOp[] {

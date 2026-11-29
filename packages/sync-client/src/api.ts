@@ -1,6 +1,6 @@
-// HTTP client for the /api/sync surface plus enrollment import. Token and
-// fetch are injected: the desktop shell supplies safeStorage-backed session
-// credentials and global fetch; tests supply an in-memory fake. Every response passes through the
+// HTTP client for the /api/sync surface plus enrollment import.
+// Token and fetch are injected: the app wires expo-secure-store and global
+// fetch; tests wire an in-memory fake. Every response passes through the
 // core wire validators before anything touches the local DB.
 import {
   validatePullResponse,
@@ -41,11 +41,11 @@ async function readResponseText(res: Response): Promise<string> {
     throw new SyncApiError("sync response is too large", 502);
   }
   if (!res.body) {
-    const text = await res.text();
-    if (new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BYTES) {
+    const body = await res.text();
+    if (new TextEncoder().encode(body).byteLength > MAX_RESPONSE_BYTES) {
       throw new SyncApiError("sync response is too large", 502);
     }
-    return text;
+    return body;
   }
 
   const reader = res.body.getReader();
@@ -100,9 +100,9 @@ export class SyncApi {
       ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
-    const text = await readResponseText(res);
+    const body = await readResponseText(res);
     let parsed: unknown;
-    try { parsed = text ? JSON.parse(text) : null; }
+    try { parsed = body ? JSON.parse(body) : null; }
     catch { parsed = null; }
     if (!res.ok) {
       const detail = typeof (parsed as { error?: unknown } | null)?.error === "string"
@@ -153,8 +153,8 @@ export class SyncApi {
     if (before !== undefined && !isCursor(before)) {
       throw new SyncApiError("activity cursor must be a non-negative integer", 400);
     }
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) {
-      throw new SyncApiError("activity limit must be an integer between 1 and 1000", 400);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+      throw new SyncApiError("activity limit must be an integer between 1 and 200", 400);
     }
     return this.request(`/api/sync/activity?limit=${limit}${before != null ? `&before=${before}` : ""}`);
   }
