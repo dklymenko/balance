@@ -43,6 +43,18 @@ function must(cond: boolean, msg: string): asserts cond {
 
 const isCents = isStorableCents;
 
+// A transfer leg's money is consistent when amount_usd = round(amount_fx x
+// exchange_rate), which is how every edition derives USD, or when amount_fx =
+// round(amount_usd / exchange_rate), which is how both editions derive the
+// counterpart leg from the other leg's USD value. At a rate above 1 only the
+// second rule may hold: USD 1.01 -> GBP 0.80 at 1.27 -> USD 1.02.
+export function isConsistentTransferLeg(leg: { amount_fx: number; exchange_rate: number; amount_usd: number }): boolean {
+  return isCents(leg.amount_fx) && isCents(leg.amount_usd) && (
+    Math.round(leg.amount_fx * leg.exchange_rate) === leg.amount_usd ||
+    Math.round(leg.amount_usd / leg.exchange_rate) === leg.amount_fx
+  );
+}
+
 function isPositiveId(v: unknown): v is number {
   return isCents(v) && v > 0;
 }
@@ -324,11 +336,8 @@ export function validateArchive(raw: unknown): BalanceArchive {
     const outbound = group.find((row) => row.transfer_direction === "out")!;
     const inbound = group.find((row) => row.transfer_direction === "in")!;
     must(outbound.amount_usd === inbound.amount_usd, "transfer legs must carry the same amount_usd");
-    // Only the outbound leg derives amount_usd. The inbound amount_fx is
-    // round(amount_usd / destination rate), so round(inbound.amount_fx x rate)
-    // can miss amount_usd by a cent whenever the destination rate exceeds 1.
-    const outboundUsd = Math.round(outbound.amount_fx * outbound.exchange_rate);
-    must(isCents(outboundUsd) && outbound.amount_usd === outboundUsd, "outbound transfer amount is inconsistent");
+    must(isConsistentTransferLeg(outbound), "outbound transfer amount is inconsistent");
+    must(isConsistentTransferLeg(inbound), "inbound transfer amount is inconsistent");
   }
   const txIds = new Set(transactions.map((t) => t.id));
 

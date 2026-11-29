@@ -74,6 +74,57 @@ describe("archive integrity", () => {
     expect(() => validateArchive({ ...archive(), accounts: [archive().accounts[0], archive().accounts[0]] })).toThrow(/unique/);
     expect(() => validateArchive({ ...archive(), transactions: [{ ...archive().transactions[0], amount_usd: 501 }] })).toThrow(/must equal/);
   });
+
+  // Both editions build a transfer the same way: the outbound leg derives
+  // amount_usd = round(amount_fx x rate), and the other leg carries the same
+  // amount_usd with amount_fx = round(amount_usd / its rate). Converting an
+  // incoming deposit into a transfer makes the derived leg the outbound one.
+  function transferArchive(rate: number, usd: number, derivedLeg: "in" | "out", fxDelta = 0) {
+    const base = archive();
+    const fx = { ...base.accounts[0], id: 2, uuid: "account-2", name: "Savings GBP", base_currency: "GBP", exchange_rate: rate };
+    const leg = {
+      category_id: null, date: "2026-09-14", description: "Move", type: "transfer",
+      transfer_group_id: "group-fx", exclude_from_reports: false, amount_usd: usd,
+    };
+    const other = derivedLeg === "in" ? "out" : "in";
+    return {
+      ...base,
+      accounts: [base.accounts[0], fx],
+      transactions: [
+        { ...leg, id: 1, account_id: 1, amount_fx: usd, exchange_rate: 1, transfer_direction: other },
+        { ...leg, id: 2, account_id: 2, amount_fx: Math.round(usd / rate) + fxDelta, exchange_rate: rate, transfer_direction: derivedLeg },
+      ],
+    };
+  }
+
+  it("accepts every transfer leg the editions derive, including rates above 1", () => {
+    // USD 1.01 -> GBP round(101 / 1.27) = 80, and round(80 x 1.27) = 102.
+    expect(validateArchive(transferArchive(1.27, 101, "in")).transactions).toHaveLength(2);
+    for (const rate of [1.27, 1.08, 0.79, 0.0067, 151.3]) {
+      for (let usd = 1; usd <= 5_000; usd++) {
+        if (Math.round(usd / rate) <= 0) continue;
+        for (const derived of ["in", "out"] as const) {
+          expect(() => validateArchive(transferArchive(rate, usd, derived)), `${rate} ${usd} ${derived}`).not.toThrow();
+        }
+      }
+    }
+  });
+
+  it("rejects transfer legs whose amount_fx matches neither rounding rule", () => {
+    expect(() => validateArchive(transferArchive(1.27, 101, "in", 1))).toThrow(/inbound transfer amount is inconsistent/);
+    expect(() => validateArchive(transferArchive(1.27, 101, "in", -1))).toThrow(/inbound transfer amount is inconsistent/);
+    expect(() => validateArchive(transferArchive(1.27, 101, "out", 1))).toThrow(/outbound transfer amount is inconsistent/);
+  });
+
+  it("rejects negative or unrepresentable RSU market values", () => {
+    const rsu = (shares_quantity: number, current_price_usd: number) => ({
+      ...archive(),
+      accounts: [{ ...archive().accounts[0], account_type: "RSU", shares_quantity, current_price_usd }],
+    });
+    expect(validateArchive(rsu(10, 15_000)).accounts).toHaveLength(1);
+    expect(() => validateArchive(rsu(1, -1))).toThrow(/current_price_usd/);
+    expect(() => validateArchive(rsu(1_000_000_000, MAX_CENTS))).toThrow(/market value/);
+  });
 });
 
 describe("sync wire validation", () => {

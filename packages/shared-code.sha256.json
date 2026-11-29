@@ -1,5 +1,5 @@
 {
-  "packages/core/src/archive.ts": "e5198e1b39f24d91624c9e8bec97c77a515114d57f0bcdf1fac5417e16207a16",
+  "packages/core/src/archive.ts": "a108459bb58eef2c8eb9a6c06df4cebc26e63665251ead17a05aa1f2edae4a53",
   "packages/core/src/balance.ts": "286330775ca663318da76e9df1f7f4891c174dbb7ed10aa97617b9e487adaf15",
   "packages/core/src/bankImport/dates.ts": "3d73ddc761cb8eefafed69a2be29b7c34b2ff7ef0b501a7f41c8f57aba84cb9a",
   "packages/core/src/bankImport/encoding.ts": "423ee1b56bfbc047baa49c78adc5a48e99de8990305bf19f0dabea1849436ca2",
