@@ -76,8 +76,9 @@ export function upsertTagOp(row: TagRow): UpsertOp {
 // `splits` is required and always sent ([] = not split): Cloud reads a push
 // without splits that carries a category as "replace the split", so leaving
 // it out would drop parts. Of the bank-import fields only needs_review goes
-// up (approving a row); external_id, pending and possible_duplicate_of are
-// Cloud's and a device never sends them.
+// up (approving a row), plus possible_duplicate_of: null once the row has no
+// flag (clearing it, "Keep both"); external_id and pending are Cloud's and a
+// device never sends them, nor a non-null possible_duplicate_of.
 export function upsertTransactionOp(
   row: TransactionRow,
   accountUuid: string,
@@ -104,6 +105,9 @@ export function upsertTransactionOp(
       exclude_from_reports: row.exclude_from_reports,
       tag_uuids: tagUuids,
       needs_review: row.needs_review,
+      // A device may only clear a possible duplicate ("Keep both"), never
+      // flag one: null is sent while the row has no flag, a flag never is.
+      ...(row.possible_duplicate_of == null ? { possible_duplicate_of: null } : {}),
       splits,
       created_at: row.created_at,
       updated_at: row.updated_at,

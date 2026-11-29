@@ -82,7 +82,8 @@ export interface TransactionData {
   tag_uuids: string[];
   // Bank import. Optional on the wire: older servers and devices neither send
   // nor expect them. The server is their only author; a device pushing them
-  // back may change needs_review (approving the row) and nothing else.
+  // back may change needs_review (approving the row) and clear
+  // possible_duplicate_of to null ("Keep both"), and nothing else.
   external_id?: string | null; // provider transaction identity; null = not imported
   pending?: boolean; // bank Pending Transaction
   needs_review?: boolean; // the glossary's "Unreviewed"
