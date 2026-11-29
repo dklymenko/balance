@@ -2,6 +2,7 @@ import { Router } from "express";
 import { and, eq, gte, notInArray } from "drizzle-orm";
 import type { DrizzleDB } from "../db/types.js";
 import { transactions, categories, accounts } from "../db/schema.js";
+import { leadCategoryName } from "../lib/categorizedLines.js";
 import { fromCents } from "../lib/finance.js";
 import { normalizeMerchant } from "../lib/autoCategorize.js";
 
@@ -88,7 +89,8 @@ export function createInsightsRouter(db: DrizzleDB) {
           date: transactions.date,
           description: transactions.description,
           amount_usd: transactions.amount_usd,
-          category_name: categories.name,
+          // A split charge shows its largest part's category.
+          category_name: leadCategoryName(),
         })
         .from(transactions)
         .leftJoin(categories, eq(transactions.category_id, categories.id))

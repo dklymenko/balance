@@ -16,7 +16,10 @@ export function errorStatus(err: unknown): number | null {
 export function sendError(res: Response, err: unknown, fallback: string): void {
   const status = errorStatus(err);
   if (status !== null && err instanceof Error) {
-    res.status(status).json({ error: err.message });
+    // A machine-readable code (bank_owned, invalid_split, ...) rides along
+    // when the failure carries one, matching Balance Cloud's responses.
+    const code = (err as { code?: unknown }).code;
+    res.status(status).json(typeof code === "string" ? { error: err.message, code } : { error: err.message });
     return;
   }
   console.error(err);

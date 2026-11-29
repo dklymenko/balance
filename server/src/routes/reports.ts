@@ -1,8 +1,9 @@
 import { Router } from "express";
 import { and, desc, eq, gte, inArray, isNull, notInArray, lte, sql, ne } from "drizzle-orm";
 import type { DrizzleDB } from "../db/types.js";
-import { transactions, categories, accounts, transactionTags } from "../db/schema.js";
+import { transactions, categories, accounts, transactionTags, transactionSplits } from "../db/schema.js";
 import { fromCents } from "../lib/finance.js";
+import { lineAmountUsd, lineCategoryId, lineIsSplit, splitsJoin } from "../lib/categorizedLines.js";
 
 export function createReportsRouter(db: DrizzleDB) {
 const router = Router();
@@ -79,18 +80,21 @@ router.get("/spend-by-category", async (req, res) => {
       withAnyTag(tagIds)
     );
 
+    // One line per unsplit transaction and per part of a split one, so a
+    // split's parts count under their own categories.
     const rows = await db
       .select({
-        category_id:   transactions.category_id,
+        category_id:   lineCategoryId(),
         category_name: categories.name,
         parent_id:     categories.parent_id,
-        total_usd:     sql<number>`SUM(${transactions.amount_usd})`,
+        total_usd:     sql<number>`SUM(${lineAmountUsd()})`,
       })
       .from(transactions)
-      .leftJoin(categories, eq(transactions.category_id, categories.id))
+      .leftJoin(transactionSplits, splitsJoin())
+      .leftJoin(categories, eq(lineCategoryId(), categories.id))
       .where(where)
       // Keep every selected non-aggregate explicit in GROUP BY.
-      .groupBy(transactions.category_id, categories.name, categories.parent_id);
+      .groupBy(lineCategoryId(), categories.name, categories.parent_id);
 
     res.json(rows.map(r => ({ ...r, total_usd: fromCents(Number(r.total_usd)) })));
   } catch (err) {
@@ -121,7 +125,7 @@ router.get("/spend-by-category/transactions", async (req, res) => {
       eq(transactions.exclude_from_reports, false),
       notInExcludedAccount(),
       ...monthBetween(start, end),
-      uncategorized ? isNull(transactions.category_id) : inArray(transactions.category_id, catIds as number[]),
+      uncategorized ? isNull(lineCategoryId()) : inArray(lineCategoryId(), catIds as number[]),
       accIds ? inArray(transactions.account_id, accIds) : undefined,
       withAnyTag(tagIds)
     );
@@ -131,17 +135,21 @@ router.get("/spend-by-category/transactions", async (req, res) => {
         id:           transactions.id,
         date:         transactions.date,
         description:  transactions.description,
-        amount_usd:   transactions.amount_usd,
-        category_id:  transactions.category_id,
+        // One row per categorized line: a split transaction's matching
+        // part(s), each with the part's amount and category.
+        amount_usd:   lineAmountUsd(),
+        category_id:  lineCategoryId(),
+        split:        lineIsSplit(),
         account_name: accounts.name,
       })
       .from(transactions)
+      .leftJoin(transactionSplits, splitsJoin())
       .innerJoin(accounts, eq(transactions.account_id, accounts.id))
       .where(where)
-      .orderBy(desc(transactions.date), desc(transactions.id))
+      .orderBy(desc(transactions.date), desc(transactions.id), transactionSplits.position)
       .limit(DRILL_DOWN_LIMIT);
 
-    res.json(rows.map(r => ({ ...r, amount_usd: fromCents(Number(r.amount_usd)) })));
+    res.json(rows.map(r => ({ ...r, split: Boolean(r.split), amount_usd: fromCents(Number(r.amount_usd)) })));
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Failed to fetch category transactions" });
@@ -165,16 +173,17 @@ router.get("/spend-over-time", async (req, res) => {
       notInExcludedAccount(),
       ...monthBetween(start, end),
       accIds ? inArray(transactions.account_id, accIds) : undefined,
-      catIds ? inArray(transactions.category_id, catIds) : undefined,
+      catIds ? inArray(lineCategoryId(), catIds) : undefined,
       withAnyTag(tagIds)
     );
 
     const rows = await db
       .select({
         period:    monthOf(),
-        total_usd: sql<number>`SUM(${transactions.amount_usd})`,
+        total_usd: sql<number>`SUM(${lineAmountUsd()})`,
       })
       .from(transactions)
+      .leftJoin(transactionSplits, splitsJoin())
       .where(where)
       .groupBy(monthOf())
       .orderBy(monthOf());

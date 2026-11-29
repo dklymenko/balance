@@ -15,6 +15,13 @@
       "when": 1784501603811,
       "tag": "0001_tricky_maginty",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1795984910442,
+      "tag": "0002_married_the_liberteens",
+      "breakpoints": true
     }
   ]
 }
