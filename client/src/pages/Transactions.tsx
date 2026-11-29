@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, ChevronDown, EyeOff, Pencil, Plus, Search, SlidersHorizontal, Trash2, Upload, Wallet, X } from "lucide-react";
+import { ArrowLeftRight, ChevronDown, EyeOff, Pencil, Plus, Search, SlidersHorizontal, Split, Trash2, Upload, Wallet, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -42,7 +42,11 @@ import Fab from "@/components/Fab";
 import TagPicker from "@/components/TagPicker";
 import OnboardingChecklist from "@/components/OnboardingChecklist";
 import EncryptionPrompt from "@/components/EncryptionPrompt";
-import { ApproveButton, ImportBadges, SplitBadge, isSplitTx, splitLabel, type SplitPart } from "@/components/TransactionMarkers";
+import {
+  ApproveButton, DuplicateActions, DuplicateButtons, ImportBadges, SplitBadge, UsuallySplitChip, isPossibleDuplicate, isSplitTx, splitLabel,
+} from "@/components/TransactionMarkers";
+import SplitDialog, { type SplitTarget } from "@/components/SplitDialog";
+import { removeSplit, saveSplit, type SplitPart, type SplitPartInput, type SplitSuggestion } from "@/lib/splits";
 
 interface FullAccount extends Account {
   balance: number;
@@ -80,8 +84,10 @@ interface Transaction {
   pending?: boolean;
   needs_review?: boolean;
   possible_duplicate_of?: string | null;
-  // Split Transaction parts ([] when not split).
+  // Split Transaction parts ([] when not split), and for review rows of a
+  // usually split merchant, the categories to split into.
   splits?: SplitPart[];
+  split_suggestion?: SplitSuggestion | null;
 }
 
 type DisplayRow =
@@ -167,6 +173,8 @@ export default function Transactions() {
   const [pendingAmazonOpen, setPendingAmazonOpen] = useState(false);
   const [importedRows, setImportedRows] = useState<InitialBulkRow[]>([]);
   const [editingTx, setEditingTx] = useState<InitialTransaction | null>(null);
+  // Split dialog: the row being split (a snapshot) and its suggestion.
+  const [splitTx, setSplitTx] = useState<Transaction | null>(null);
   const [importing, setImporting] = useState(false);
   const [importMsg, setImportMsg] = useState<string | null>(null);
   const [loadingTx, setLoadingTx] = useState(true);
@@ -491,8 +499,76 @@ export default function Transactions() {
       type: tx.type,
       exclude_from_reports: tx.exclude_from_reports,
       tag_ids: tx.tags.map((t) => t.id),
+      imported: tx.imported === true,
+      account_name: tx.account_name,
+      splits: tx.splits ?? [],
+      split_suggestion: tx.split_suggestion?.category_ids ?? null,
     });
     setFormOpen(true);
+  }
+
+  // Split Transactions, from the row actions or the Usually split chip.
+  // Saved through PATCH { splits }, so a Synced Desktop syncs the parts.
+  const splitTarget = useMemo<SplitTarget | null>(() => splitTx && {
+    date: splitTx.date, description: splitTx.description, amount_fx: splitTx.amount_fx, type: splitTx.type,
+    currency: accounts.find((a) => a.id === splitTx.account_id)?.base_currency ?? "USD",
+    account_name: splitTx.account_name, category_id: splitTx.category_id, splits: splitTx.splits,
+  }, [splitTx]); // eslint-disable-line react-hooks/exhaustive-deps -- a snapshot per opening
+
+  // Refresh a row from what the save returns. In the Needs review view the
+  // row leaves (splitting is a person's choice, so it's reviewed).
+  function applySplitResult(tx: Transaction, updated: Partial<Transaction>) {
+    if (reviewOnly && updated.needs_review === false) {
+      setTxList((prev) => prev.filter((item) => item.id !== tx.id));
+      setTotal((prev) => Math.max(0, prev - 1));
+    } else {
+      const categoryId = updated.category_id ?? null;
+      setTxList((prev) => prev.map((item) => (item.id === tx.id ? {
+        ...item,
+        splits: updated.splits ?? [],
+        category_id: categoryId,
+        category_name: categoryId == null ? null : categories.find((c) => c.id === categoryId)?.name ?? null,
+        needs_review: updated.needs_review ?? item.needs_review,
+        split_suggestion: null,
+      } : item)));
+    }
+    setSplitTx(null);
+  }
+
+  async function handleSplitSave(parts: SplitPartInput[]) {
+    if (!splitTx) return;
+    const tx = splitTx;
+    applySplitResult(tx, await saveSplit<Partial<Transaction>>(tx, parts));
+  }
+
+  async function handleUnsplit(categoryId: number | null) {
+    if (!splitTx) return;
+    const tx = splitTx;
+    applySplitResult(tx, await removeSplit<Partial<Transaction>>(tx, categoryId));
+  }
+
+  // Possible duplicate: keep the imported row as its own transaction.
+  async function keepBoth(tx: { id: number }) {
+    try {
+      await requireOk(await fetch(`/api/transactions/${tx.id}/keep-duplicate`, { method: "POST" }), "Couldn't keep the transaction");
+      setTxList((prev) => prev.map((item) => (item.id === tx.id ? { ...item, possible_duplicate_of: null } : item)));
+    } catch (error) {
+      setImportMsg(`Error: ${error instanceof Error ? error.message : "Couldn't keep the transaction"}`);
+    }
+  }
+
+  // Possible duplicate: drop the imported row (never the one it resembles).
+  // On a Synced Desktop the delete syncs and Cloud won't import it again.
+  async function discardImport(tx: { id: number; imported?: boolean }) {
+    if (!tx.imported) return;
+    if (!window.confirm("Discard this imported transaction? It won't be imported again. The other transaction stays.")) return;
+    try {
+      await requireOk(await fetch(`/api/transactions/${tx.id}/discard-import`, { method: "POST" }), "Couldn't discard the transaction");
+      refreshAccounts();
+      reload();
+    } catch (error) {
+      setImportMsg(`Error: ${error instanceof Error ? error.message : "Couldn't discard the transaction"}`);
+    }
   }
 
   function openEditTransfer(from: Transaction, to: Transaction) {
@@ -981,7 +1057,9 @@ export default function Transactions() {
                                   <span className="text-xs text-muted-foreground line-clamp-1" title={tx.description}>{tx.description}</span>
                                 )}
                                 <SplitBadge tx={tx} />
-                                <ImportBadges tx={tx} t={t} />
+                                <ImportBadges tx={tx} t={t} duplicate={false} />
+                                <UsuallySplitChip tx={tx} onOpen={() => setSplitTx(tx)} disabled={reviewBusy} compact />
+                                <DuplicateActions tx={tx} t={t} onKeep={keepBoth} onDiscard={discardImport} />
                                 {tx.exclude_from_reports && (
                                   <Badge variant="outline" className="text-[10px] gap-1 text-amber-600 border-amber-300">
                                     <EyeOff className="w-2.5 h-2.5" /> {t("tx.notInReports")}
@@ -1025,6 +1103,14 @@ export default function Transactions() {
                                 </Button>
                                 )}
                                 <div className="flex items-center gap-0.5 opacity-70 transition-opacity group-hover:opacity-100">
+                                  {tx.type !== "transfer" && (
+                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground"
+                                      title={isSplitTx(tx) ? "Edit split" : "Split"}
+                                      aria-label={`${isSplitTx(tx) ? "Edit split of" : "Split"} ${tx.description || "transaction"}`}
+                                      onClick={() => setSplitTx(tx)}>
+                                      <Split className="w-3.5 h-3.5" />
+                                    </Button>
+                                  )}
                                   <Button aria-label="Edit transaction" variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit(tx)}>
                                     <Pencil className="w-3.5 h-3.5" />
                                   </Button>
@@ -1088,8 +1174,8 @@ export default function Transactions() {
                       const monoLabel = catText || tx.description || t("tx.uncategorized");
                       const sub = [accountLabel(tx), catText].filter(Boolean).join(" · ");
                       out.push(
+                        <div key={`m-${tx.id}`}>
                         <button
-                          key={`m-${tx.id}`}
                           onClick={() => openEdit(tx)}
                           className={cn(
                             "flex w-full items-center gap-3 px-4 py-2.5 text-left min-h-[44px] active:bg-muted",
@@ -1102,7 +1188,7 @@ export default function Transactions() {
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-sm font-medium">{tx.description || catText || "--"}</div>
                             <div className="truncate text-xs text-muted-foreground">{sub}</div>
-                            {(tx.needs_review || tx.pending || (tx.imported && tx.possible_duplicate_of)) && (
+                            {(tx.needs_review || tx.pending || isPossibleDuplicate(tx)) && (
                               <div className="mt-0.5 flex flex-wrap gap-1"><ImportBadges tx={tx} t={t} /></div>
                             )}
                           </div>
@@ -1110,7 +1196,14 @@ export default function Transactions() {
                             aria-label={`${t(`txType.${tx.type}`)} ${USD.format(tx.amount_usd)}`}>
                             {txSign(tx.type)}{USD.format(tx.amount_usd)}
                           </div>
-                        </button>,
+                        </button>
+                        {tx.split_suggestion && !isSplitTx(tx) && tx.type !== "transfer" && (
+                          <div className="px-4 pb-2 pl-[4.25rem]">
+                            <UsuallySplitChip tx={tx} onOpen={() => setSplitTx(tx)} disabled={reviewBusy} />
+                          </div>
+                        )}
+                        <DuplicateButtons tx={tx} onKeep={keepBoth} onDiscard={discardImport} />
+                        </div>,
                       );
                     }
                     return out;
@@ -1231,6 +1324,15 @@ export default function Transactions() {
         label={t("tx.addTransaction")}
       />
 
+      <SplitDialog
+        open={splitTx !== null}
+        onClose={() => setSplitTx(null)}
+        tx={splitTarget}
+        categories={categories}
+        suggestion={splitTx?.split_suggestion?.category_ids ?? null}
+        onSave={handleSplitSave}
+        onUnsplit={handleUnsplit}
+      />
       <TransactionForm
         open={formOpen}
         onClose={() => { setFormOpen(false); setEditingTx(null); }}

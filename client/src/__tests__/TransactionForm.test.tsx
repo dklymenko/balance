@@ -1,6 +1,6 @@
 import { type ComponentProps } from "react";
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TransactionForm, { type Account } from "@/components/TransactionForm";
 
@@ -311,5 +311,125 @@ describe("TransactionForm — field order", () => {
     expectBefore(type, from);
     expectBefore(from, to);
     expectBefore(to, screen.getByLabelText("Description"));
+  });
+});
+
+describe("TransactionForm -- bank-imported rows", () => {
+  const imported = {
+    id: 30, account_id: 1, category_id: null, date: "2026-01-02",
+    description: "THE BISTRO", amount_fx: 60, exchange_rate: 1, type: "debit" as const, imported: true,
+  };
+
+  it("locks amount, date, type and account with a hint, and keeps description editable", async () => {
+    const { onSave } = renderForm({ initial: imported });
+    expect(screen.getByLabelText(/amount/i)).toBeDisabled();
+    expect(screen.getByLabelText("Date")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Today" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Yesterday" })).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: "Type" })).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: "Account" })).toBeDisabled();
+    expect(screen.getByText(/imported from your bank/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/amount/i)).toHaveAttribute("aria-describedby", "bank-owned-hint");
+
+    const description = screen.getByLabelText("Description");
+    expect(description).toBeEnabled();
+    fireEvent.change(description, { target: { value: "Dinner with Sam" } });
+    fireEvent.submit(screen.getByRole("button", { name: /save/i }).closest("form")!);
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).toMatchObject({ account_id: 1, date: "2026-01-02", amount_fx: 60, type: "debit", description: "Dinner with Sam" });
+  });
+
+  it("leaves manual rows fully editable", () => {
+    renderForm({ initial: { ...imported, imported: false } });
+    expect(screen.getByLabelText(/amount/i)).toBeEnabled();
+    expect(screen.getByLabelText("Date")).toBeEnabled();
+    expect(screen.getByRole("combobox", { name: "Type" })).toBeEnabled();
+    expect(screen.getByRole("combobox", { name: "Account" })).toBeEnabled();
+    expect(screen.queryByText(/imported from your bank/i)).not.toBeInTheDocument();
+  });
+});
+
+describe("TransactionForm -- split transactions", () => {
+  const CATS = [
+    { id: 1, name: "Groceries", parent_id: null, kind: "expense" as const },
+    { id: 2, name: "Household", parent_id: null, kind: "expense" as const },
+  ];
+  const split = {
+    id: 12, account_id: 1, category_id: null, date: "2026-11-20", description: "COSTCO",
+    amount_fx: 100, exchange_rate: 1, type: "debit" as const, tag_ids: [7],
+    splits: [
+      { category_id: 1, category_name: "Groceries", amount: 60, amount_usd: 60 },
+      { category_id: 2, category_name: "Household", amount: 40, amount_usd: 40 },
+    ],
+  };
+
+  it("shows a split's parts read-only instead of the category picker, and saves them unchanged", async () => {
+    const { onSave } = renderForm({ initial: split, categories: CATS });
+    expect(screen.queryByRole("combobox", { name: "Category" })).not.toBeInTheDocument();
+    const parts = screen.getByRole("list", { name: "Split parts" });
+    expect(parts).toHaveTextContent("Groceries");
+    expect(parts).toHaveTextContent("40.00");
+    expect(screen.getByRole("button", { name: "Edit split" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Type" })).toBeDisabled();
+
+    fireEvent.submit(screen.getByRole("button", { name: /^save$/i }).closest("form")!);
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      category_id: null, splits: [{ category_id: 1, amount: 60 }, { category_id: 2, amount: 40 }],
+    });
+  });
+
+  it("a new amount on a split row opens the split to share it out again", async () => {
+    const { onSave } = renderForm({ initial: split, categories: CATS });
+    fireEvent.change(screen.getByLabelText(/^amount/i), { target: { value: "110" } });
+    fireEvent.submit(screen.getByRole("button", { name: /^save$/i }).closest("form")!);
+
+    expect(await screen.findByText(/edit the split so the parts add up/i)).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: "Edit split" });
+    expect(within(dialog).getByRole("status")).toHaveTextContent("Remaining $10.00");
+    fireEvent.change(within(dialog).getByLabelText("Part 2 amount"), { target: { value: "50" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save split" }));
+
+    fireEvent.submit(screen.getByRole("button", { name: /^save$/i }).closest("form")!);
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      amount_fx: 110, category_id: null, splits: [{ category_id: 1, amount: 60 }, { category_id: 2, amount: 50 }],
+    });
+  });
+
+  it("unsplits back to one category", async () => {
+    const { onSave } = renderForm({ initial: split, categories: CATS });
+    fireEvent.click(screen.getByRole("button", { name: "Edit split" }));
+    const dialog = screen.getByRole("dialog", { name: "Edit split" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Unsplit" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Unsplit" }));
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Category" })).toHaveTextContent("Groceries"));
+
+    fireEvent.submit(screen.getByRole("button", { name: /^save$/i }).closest("form")!);
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).toMatchObject({ category_id: 1, splits: [] });
+  });
+
+  it("surfaces the server's split_mismatch message", async () => {
+    const onSave = vi.fn().mockRejectedValue(new Error("This transaction is split: send new parts that add up to the new amount."));
+    renderForm({ initial: split, categories: CATS, onSave });
+    fireEvent.submit(screen.getByRole("button", { name: /^save$/i }).closest("form")!);
+    expect(await screen.findByRole("alert")).toHaveTextContent("This transaction is split");
+  });
+
+  it("offers Split on an unsplit row and leaves splits out of the save", async () => {
+    const { onSave } = renderForm({ initial: { ...split, category_id: 1, splits: [] }, categories: CATS });
+    expect(screen.getByRole("button", { name: "Split" })).toBeInTheDocument();
+    fireEvent.submit(screen.getByRole("button", { name: /^save$/i }).closest("form")!);
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).not.toHaveProperty("splits");
+  });
+
+  it("labels the button Usually split and opens it with the usual categories", async () => {
+    renderForm({ initial: { ...split, category_id: null, splits: [], split_suggestion: [2, 1] }, categories: CATS });
+    fireEvent.click(screen.getByRole("button", { name: "Usually split" }));
+    const dialog = screen.getByRole("dialog", { name: "Split transaction" });
+    expect((within(dialog).getByLabelText("Part 1 category") as HTMLSelectElement).value).toBe("2");
+    expect((within(dialog).getByLabelText("Part 1 amount") as HTMLInputElement).value).toBe("");
   });
 });
