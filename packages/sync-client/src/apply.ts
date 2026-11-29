@@ -4,20 +4,21 @@
 // are idempotent by uuid.
 //
 // Apply order: accounts → categories (parents first) → tags → transactions
-// (+tag links) → adjustments; deletes in reverse. Deleting an account fires
+// (+tag links, split parts) → adjustments; deletes in reverse. Deleting an account fires
 // the local ON DELETE CASCADE, mirroring the server cascade.
 import { eq, inArray, ne } from "drizzle-orm";
 import {
-  accounts, accountAdjustments, categories, syncConflicts, syncOutbox, tags, transactions, transactionTags,
-  type AccountType, type CategoryKind, type LiquidityType, type TransactionType, type TransferDirection,
+  accounts, accountAdjustments, categories, syncConflicts, syncOutbox, tags, transactions, transactionSplits,
+  transactionTags, type AccountType, type CategoryKind, type LiquidityType, type TransactionType, type TransferDirection,
 } from "./schema.js";
 import type { DB, DbExecutor, Tx } from "./types.js";
 import {
   validateEntityData,
-  type PullChange, type PullUpsertChange, type SnapshotResponse, type SyncEntity,
+  type PullChange, type PullUpsertChange, type SnapshotResponse, type SyncEntity, type TransactionSplitData,
 } from "@balance/core";
 import { recomputeAccounts } from "./recompute.js";
 import { setCursor, setSyncValue } from "./state.js";
+import { replaceSplitPartsFromWire, splitPartsWire } from "./splits.js";
 
 function str(v: unknown, fallback = ""): string {
   return typeof v === "string" ? v : fallback;
@@ -106,6 +107,18 @@ function applyTagUpsert(exec: DbExecutor, uuid: string, d: Record<string, unknow
   }
 }
 
+// Bank-import fields are optional on the wire (older servers never send
+// them): a field that is present overwrites, an absent one leaves the stored
+// value (its default on a new row).
+function importFields(d: Record<string, unknown>) {
+  return {
+    ...(d.external_id !== undefined ? { external_id: strOrNull(d.external_id) } : {}),
+    ...(d.pending !== undefined ? { pending: bool(d.pending) } : {}),
+    ...(d.needs_review !== undefined ? { needs_review: bool(d.needs_review) } : {}),
+    ...(d.possible_duplicate_of !== undefined ? { possible_duplicate_of: strOrNull(d.possible_duplicate_of) } : {}),
+  };
+}
+
 // Returns the touched local account ids (old account too, when a pulled edit
 // moved the row between accounts).
 function applyTransactionUpsert(exec: DbExecutor, uuid: string, d: Record<string, unknown>): number[] {
@@ -128,6 +141,7 @@ function applyTransactionUpsert(exec: DbExecutor, uuid: string, d: Record<string
       ? d.transfer_direction
       : null) as TransferDirection | null,
     exclude_from_reports: bool(d.exclude_from_reports),
+    ...importFields(d),
     updated_at: str(d.updated_at, new Date().toISOString()),
   };
   const existing = exec
@@ -158,6 +172,19 @@ function applyTransactionUpsert(exec: DbExecutor, uuid: string, d: Record<string
     if (tagRows.length > 0) {
       exec.insert(transactionTags).values(tagRows.map((t) => ({ transaction_id: txId, tag_id: t.id }))).run();
     }
+  }
+  // Split parts replicate replace-the-list ([] = not split). A payload
+  // without splits (an older server) keeps the parts while the row has no
+  // category of its own; a category on it means the split was replaced, the
+  // same reading Cloud gives a push without splits.
+  if (Array.isArray(d.splits)) {
+    replaceSplitPartsFromWire(exec, txId, values.amount_usd, d.splits as TransactionSplitData[]);
+  } else if (values.category_id != null) {
+    exec.delete(transactionSplits).where(eq(transactionSplits.transaction_id, txId)).run();
+  } else {
+    // Kept parts re-derive their USD from the row's (possibly new) amount.
+    const kept = splitPartsWire(exec, txId);
+    if (kept.length > 0) replaceSplitPartsFromWire(exec, txId, values.amount_usd, kept);
   }
   return touched;
 }
@@ -284,6 +311,7 @@ export function hydrateFromSnapshot(
 ): void {
   db.transaction((tx: Tx) => {
     if (options.replace) {
+      tx.delete(transactionSplits).run();
       tx.delete(transactionTags).run();
       tx.delete(transactions).run();
       tx.delete(accountAdjustments).run();

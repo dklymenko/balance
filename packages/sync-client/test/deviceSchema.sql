@@ -106,6 +106,10 @@ CREATE TABLE `transactions` (
 	`transfer_group_id` text,
 	`transfer_direction` text,
 	`exclude_from_reports` integer DEFAULT false NOT NULL,
+	`external_id` text,
+	`pending` integer DEFAULT false NOT NULL,
+	`needs_review` integer DEFAULT false NOT NULL,
+	`possible_duplicate_of` text,
 	`created_at` text DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
 	`updated_at` text DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
 	FOREIGN KEY (`account_id`) REFERENCES `accounts`(`id`) ON UPDATE no action ON DELETE cascade,
@@ -114,4 +118,17 @@ CREATE TABLE `transactions` (
 --> statement-breakpoint
 CREATE INDEX `transactions_account_idx` ON `transactions` (`account_id`);--> statement-breakpoint
 CREATE INDEX `transactions_date_idx` ON `transactions` (`date`);--> statement-breakpoint
-CREATE UNIQUE INDEX `transactions_uuid_unique` ON `transactions` (`uuid`);
+CREATE UNIQUE INDEX `transactions_uuid_unique` ON `transactions` (`uuid`);--> statement-breakpoint
+CREATE TABLE `transaction_splits` (
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`transaction_id` integer NOT NULL,
+	`category_id` integer,
+	`amount_fx` integer NOT NULL,
+	`amount_usd` integer NOT NULL,
+	`position` integer NOT NULL,
+	`created_at` text DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+	FOREIGN KEY (`transaction_id`) REFERENCES `transactions`(`id`) ON UPDATE no action ON DELETE cascade,
+	FOREIGN KEY (`category_id`) REFERENCES `categories`(`id`) ON UPDATE no action ON DELETE set null
+);
+--> statement-breakpoint
+CREATE INDEX `transaction_splits_transaction_idx` ON `transaction_splits` (`transaction_id`);

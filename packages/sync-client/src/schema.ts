@@ -139,6 +139,15 @@ export const transactions = sqliteTable("transactions", {
   // When true, omitted from all reports but still in the ledger and balances.
   exclude_from_reports: integer("exclude_from_reports", { mode: "boolean" }).notNull().default(false),
 
+  // Bank import, replicated from Balance Cloud (its only author). A row is
+  // "imported" iff external_id IS NOT NULL; manual rows keep every field
+  // below at its default. A device never originates external_id, pending or
+  // possible_duplicate_of; it may only approve a row (needs_review = false).
+  external_id: text("external_id"), // provider transaction identity
+  pending: integer("pending", { mode: "boolean" }).notNull().default(false), // bank Pending Transaction
+  needs_review: integer("needs_review", { mode: "boolean" }).notNull().default(false), // "Unreviewed"
+  possible_duplicate_of: text("possible_duplicate_of"), // uuid of the transaction it may repeat
+
   created_at: text("created_at").notNull().default(isoNow()),
   updated_at: text("updated_at").notNull().default(isoNow()),
 }, (table) => [
@@ -148,6 +157,22 @@ export const transactions = sqliteTable("transactions", {
   index("transactions_account_idx").on(table.account_id),
   index("transactions_date_idx").on(table.date),
 ]);
+
+// Split Transaction parts: one transaction's amount divided across
+// categories, in order. While split, the transaction's own category_id is
+// NULL and reports count the parts. amount_usd is derived from the parent's
+// amount_usd (core allocateUsdCents) so the parts always add up to it.
+export const transactionSplits = sqliteTable("transaction_splits", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  transaction_id: integer("transaction_id")
+    .notNull()
+    .references(() => transactions.id, { onDelete: "cascade" }),
+  category_id: integer("category_id").references(() => categories.id, { onDelete: "set null" }),
+  amount_fx: integer("amount_fx").notNull(), // cents, positive
+  amount_usd: integer("amount_usd").notNull(), // cents, derived
+  position: integer("position").notNull(),
+  created_at: text("created_at").notNull().default(isoNow()),
+}, (table) => [index("transaction_splits_transaction_idx").on(table.transaction_id)]);
 
 export const accountAdjustments = sqliteTable("account_adjustments", {
   id: integer("id").primaryKey({ autoIncrement: true }),

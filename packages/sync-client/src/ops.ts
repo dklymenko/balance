@@ -7,6 +7,7 @@ import type {
   DeleteOp,
   PushOp,
   SyncEntity,
+  TransactionSplitData,
   TransferCreateOp,
   UpsertOp,
 } from "@balance/core";
@@ -72,11 +73,17 @@ export function upsertTagOp(row: TagRow): UpsertOp {
   };
 }
 
+// `splits` is required and always sent ([] = not split): Cloud reads a push
+// without splits that carries a category as "replace the split", so leaving
+// it out would drop parts. Of the bank-import fields only needs_review goes
+// up (approving a row); external_id, pending and possible_duplicate_of are
+// Cloud's and a device never sends them.
 export function upsertTransactionOp(
   row: TransactionRow,
   accountUuid: string,
   categoryUuid: string | null,
   tagUuids: string[],
+  splits: TransactionSplitData[],
 ): UpsertOp {
   return {
     op_id: newUuid(),
@@ -95,6 +102,8 @@ export function upsertTransactionOp(
       transfer_direction: row.transfer_direction,
       exclude_from_reports: row.exclude_from_reports,
       tag_uuids: tagUuids,
+      needs_review: row.needs_review,
+      splits,
       created_at: row.created_at,
       updated_at: row.updated_at,
     },

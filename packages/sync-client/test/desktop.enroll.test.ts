@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { eq } from "drizzle-orm";
@@ -20,8 +20,9 @@ import { MAX_CENTS } from "@balance/core";
 
 function makeDb(): { db: DB; sqlite: Database.Database } {
   const sqlite = new Database(":memory:");
-  for (const migration of ["0000_normal_santa_claus.sql", "0001_tricky_maginty.sql"]) {
-    const sql = readFileSync(new URL(`../../../server/src/migrations/${migration}`, import.meta.url), "utf8");
+  const dir = new URL("../../../server/src/migrations/", import.meta.url);
+  for (const migration of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
+    const sql = readFileSync(new URL(migration, dir), "utf8");
     for (const statement of sql.split("--> statement-breakpoint")) {
       if (statement.trim()) sqlite.exec(statement);
     }
