@@ -159,10 +159,14 @@ export function createAccountsRouter(db: DrizzleDB) {
           exclude_from_reports: accounts.exclude_from_reports,
           created_at: accounts.created_at,
           updated_at: accounts.updated_at,
+          // When the account was last brought up to date: its newest
+          // transaction (entered or imported; corrections are transactions
+          // too) or balance adjustment, else its creation. Renames and other
+          // metadata edits don't count.
           last_activity_at: sql<string>`MAX(
-            accounts.updated_at,
-            COALESCE((SELECT MAX(t.updated_at) FROM transactions t WHERE t.account_id = accounts.id), accounts.updated_at),
-            COALESCE((SELECT MAX(aa.created_at) FROM account_adjustments aa WHERE aa.account_id = accounts.id), accounts.updated_at)
+            accounts.created_at,
+            COALESCE((SELECT MAX(t.created_at) FROM transactions t WHERE t.account_id = accounts.id), accounts.created_at),
+            COALESCE((SELECT MAX(aa.created_at) FROM account_adjustments aa WHERE aa.account_id = accounts.id), accounts.created_at)
           )`,
           // The correlated column is qualified BY HAND: drizzle's sqlite
           // dialect renders ${accounts.id} as bare "id" inside a subquery,

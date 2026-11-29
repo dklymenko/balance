@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import Accounts from "@/pages/Accounts";
-import { isAccountStale, type Account } from "@/components/SortableAccountRow";
+import { isAccountStale, staleDays, type Account } from "@/components/SortableAccountRow";
 import { setAdvancedFeatures } from "@/lib/features";
 
 function account(partial: Partial<Account> & { id: number; name: string }): Account {
@@ -157,5 +157,24 @@ describe("account freshness", () => {
     expect(isAccountStale(account({ id: 1, name: "Old", last_activity_at: "2026-09-06T00:00:00.000Z" }), now)).toBe(true);
     expect(isAccountStale(account({ id: 2, name: "Recent", last_activity_at: "2026-09-07T00:00:00.000Z" }), now)).toBe(false);
     expect(isAccountStale(account({ id: 3, name: "Inactive", is_active: false, last_activity_at: "2026-01-01T00:00:00.000Z" }), now)).toBe(false);
+  });
+
+  it("skips investment and RSU accounts, whose value comes from prices", () => {
+    const now = Date.parse("2026-09-20T00:00:00.000Z");
+    const old = "2026-01-01T00:00:00.000Z";
+    expect(staleDays(account({ id: 1, name: "Brokerage", account_type: "Investment", liquidity_type: "Invested", last_activity_at: old }), now)).toBeNull();
+    expect(staleDays(account({ id: 2, name: "META", account_type: "RSU", liquidity_type: "Invested", last_activity_at: old }), now)).toBeNull();
+    expect(staleDays(account({ id: 3, name: "Cash", last_activity_at: "2026-09-01T12:00:00.000Z" }), now)).toBe(18);
+  });
+
+  it("shows “Not updated in N days” next to a stale account's balance", async () => {
+    const twentyDaysAgo = new Date(Date.now() - 20 * 86_400_000 - 60_000).toISOString();
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true, status: 200,
+      json: async () => [account({ id: 1, name: "Wallet", last_activity_at: twentyDaysAgo }), account({ id: 2, name: "Fresh", last_activity_at: new Date().toISOString() })],
+    })) as unknown as typeof fetch);
+    render(<Accounts />);
+    expect(await screen.findByText("Not updated in 20 days")).toBeInTheDocument();
+    expect(screen.getAllByText(/Not updated in/)).toHaveLength(1);
   });
 });
