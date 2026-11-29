@@ -142,6 +142,17 @@ export const transactions = sqliteTable("transactions", {
   // counts toward account balances. For corrections, reimbursements, one-offs, etc.
   exclude_from_reports: integer("exclude_from_reports", { mode: "boolean" }).notNull().default(false),
 
+  // Bank import, replicated from Balance Cloud (its only author) on a Synced
+  // Desktop; Standalone keeps the defaults. A row is "imported" iff
+  // external_id IS NOT NULL, and its amount, date, type and account then
+  // belong to the bank feed (see lib/bankOwned.ts). Desktop never writes
+  // external_id, pending or possible_duplicate_of; approving clears
+  // needs_review.
+  external_id: text("external_id"), // provider transaction identity
+  pending: integer("pending", { mode: "boolean" }).notNull().default(false), // bank Pending Transaction
+  needs_review: integer("needs_review", { mode: "boolean" }).notNull().default(false), // "Unreviewed"
+  possible_duplicate_of: text("possible_duplicate_of"), // uuid of the transaction it may repeat
+
   created_at: text("created_at").notNull().default(isoNow()),
   updated_at: text("updated_at").notNull().default(isoNow()),
 }, (table) => [
@@ -149,6 +160,23 @@ export const transactions = sqliteTable("transactions", {
   // The canonical balance recompute is a per-account SUM on every mutation.
   index("transactions_account_idx").on(table.account_id),
 ]);
+
+// Split Transaction parts (mirrors Cloud's transaction_splits and the
+// sync-client device schema): one transaction's amount divided across
+// categories, in order. While split, the transaction's category_id is NULL
+// and reports count the parts (lib/categorizedLines.ts). amount_usd is
+// derived from the parent's amount_usd so the parts always add up to it.
+export const transactionSplits = sqliteTable("transaction_splits", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  transaction_id: integer("transaction_id")
+    .notNull()
+    .references(() => transactions.id, { onDelete: "cascade" }),
+  category_id: integer("category_id").references(() => categories.id, { onDelete: "set null" }),
+  amount_fx: integer("amount_fx").notNull(), // cents, positive
+  amount_usd: integer("amount_usd").notNull(), // cents, derived
+  position: integer("position").notNull(),
+  created_at: text("created_at").notNull().default(isoNow()),
+}, (table) => [index("transaction_splits_transaction_idx").on(table.transaction_id)]);
 
 export const accountAdjustments = sqliteTable("account_adjustments", {
   id: integer("id").primaryKey({ autoIncrement: true }),

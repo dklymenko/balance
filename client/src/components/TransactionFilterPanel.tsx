@@ -40,6 +40,8 @@ export interface TransactionFilterPanelProps {
   amountExact: string; setAmountExact: (v: string) => void;
   amountMax: string; setAmountMax: (v: string) => void;
   recent: boolean; setRecent: (v: boolean) => void;
+  // Bank import review (rows Balance Cloud imported that await review).
+  reviewOnly?: boolean; setReviewOnly?: (v: boolean) => void;
   onClear: () => void;
 }
 
@@ -154,6 +156,15 @@ export default function TransactionFilterPanel(p: TransactionFilterPanelProps) {
               </CheckRow>
             ))}
           </div>
+        </Section>
+      )}
+
+      {/* Needs review: imported rows awaiting review */}
+      {p.setReviewOnly && (
+        <Section title="Review">
+          <CheckRow checked={!!p.reviewOnly} onClick={() => p.setReviewOnly?.(!p.reviewOnly)}>
+            Needs review only
+          </CheckRow>
         </Section>
       )}
 

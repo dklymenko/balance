@@ -19,7 +19,7 @@ function setupLegacyDb(): Database.Database {
   const sqlite = new Database(":memory:");
   sqlite.pragma("foreign_keys = ON");
   // Apply everything before 0001, seed legacy rows, then apply 0001.
-  for (const file of migrationFiles().filter((f) => !f.startsWith("0001"))) {
+  for (const file of migrationFiles().filter((f) => f < "0001")) {
     sqlite.exec(readFileSync(join(migrationsDir, file), "utf-8"));
   }
   sqlite.exec(`

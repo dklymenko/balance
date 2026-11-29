@@ -7,7 +7,7 @@
 import { newUuid } from "./uuid.js";
 import type { DB, Tx } from "./types.js";
 import {
-  accounts, accountAdjustments, categories, syncConflicts, syncOutbox, syncState, tags, transactions,
+  accounts, accountAdjustments, categories, syncConflicts, syncOutbox, syncState, tags, transactions, transactionSplits,
 } from "./schema.js";
 import { exportArchive, isDbEmpty } from "./archive.js";
 import type { SyncApi } from "./api.js";
@@ -171,6 +171,7 @@ export function recoverInterruptedEnrollment(db: DB): boolean {
 // Order respects FKs; transaction_tags cascade from transactions.
 export function wipeLedger(db: DB): void {
   db.transaction((tx: Tx) => {
+    tx.delete(transactionSplits).run();
     tx.delete(transactions).run();
     tx.delete(accountAdjustments).run();
     tx.delete(tags).run();

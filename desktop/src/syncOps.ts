@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import {
   accounts, accountAdjustments, categories, tags, transactions, transactionTags,
-  accountAdjustOp, deleteEntityOp, upsertAccountOp, upsertCategoryOp, upsertTagOp, upsertTransactionOp,
+  accountAdjustOp, deleteEntityOp, splitPartsWire, upsertAccountOp, upsertCategoryOp, upsertTagOp, upsertTransactionOp,
   type DB,
 } from "@balance/sync-client";
 import type { PushOp } from "@balance/core";
@@ -58,7 +58,9 @@ export function buildOpsForChange(db: DB, change: LedgerChange): PushOp[] {
         .where(eq(transactionTags.transaction_id, row.id))
         .all()
         .map((t) => t.uuid);
-      return [upsertTransactionOp(row, account.uuid, category?.uuid ?? null, tagUuids)];
+      // Parts always go up ([] = not split) so Cloud never reads a category
+      // without them as "replace the split".
+      return [upsertTransactionOp(row, account.uuid, category?.uuid ?? null, tagUuids, splitPartsWire(db, row.id))];
     }
     case "account_adjustment": {
       const row = db.select().from(accountAdjustments).where(eq(accountAdjustments.uuid, change.entityUuid)).get();

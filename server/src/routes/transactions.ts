@@ -1,19 +1,24 @@
 import { Router } from "express";
 import { randomUUID } from "node:crypto";
-import { eq, desc, inArray, and, or, gte, lte, isNull, sql } from "drizzle-orm";
+import { eq, desc, inArray, and, or, gte, lte, isNull, sql, type SQL } from "drizzle-orm";
 import { parse } from "csv-parse/sync";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DrizzleDB } from "../db/types.js";
 import { runTransaction } from "../db/tx.js";
-import { transactions, accounts, categories, transactionTags, tags } from "../db/schema.js";
+import { transactions, accounts, categories, transactionTags, tags, transactionSplits } from "../db/schema.js";
 import type { TransactionType } from "../db/schema.js";
 import { parseBudgetAppAmount, toCents, fromCents, assertStorableCents, deriveUsdCents } from "../lib/finance.js";
 import { suggestCategories } from "../lib/autoCategorize.js";
 import { recomputeAccounts, recomputeAccountBalance } from "../lib/recompute.js";
 import { recordChange } from "../lib/ledgerHooks.js";
 import { parsePositiveId, sendError } from "../lib/validation.js";
+import { inCategories, isSplitTx } from "../lib/categorizedLines.js";
+import {
+  BANK_OWNED_MESSAGE, SPLIT_CATEGORY_MESSAGE, changesBankOwnedFields, httpError, parseSplitParts,
+  splitPartsFor, validateSplit, writeSplitParts, type SplitPartInput,
+} from "../lib/splits.js";
 
 // Account/category mapping is loaded from server/data/budget-app-mapping.json (gitignored).
 // See server/budget-app-mapping.example.json for the schema. Empty fallback if missing --
@@ -156,6 +161,13 @@ function txToApi<T extends { amount_fx: number; amount_usd: number }>(row: T) {
   return { ...row, amount_fx: fromCents(row.amount_fx), amount_usd: fromCents(row.amount_usd) };
 }
 
+// Bank import on the API: external_id itself stays internal (as on Cloud);
+// clients see `imported`.
+function importView<T extends { external_id: string | null }>(row: T) {
+  const { external_id, ...rest } = row;
+  return { ...rest, imported: external_id != null };
+}
+
 // Structural subset of DrizzleDB that both the pool db and a db.transaction
 // executor satisfy, so balance updates can run inside a transaction.
 type DbExecutor = Pick<DrizzleDB, "select" | "update" | "insert" | "delete">;
@@ -238,6 +250,37 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
       byTxId[r.transaction_id].push({ id: r.tag_id, name: r.tag_name });
     }
     return rows.map((r) => ({ ...r, tags: byTxId[r.id] ?? [] }));
+  }
+
+  // Split Transaction parts per row ([] when not split), in order.
+  async function attachSplits<T extends { id: number }>(rows: T[]) {
+    type Part = { category_id: number | null; category_name: string | null; amount: number; amount_usd: number };
+    if (rows.length === 0) return rows.map((r) => ({ ...r, splits: [] as Part[] }));
+    const parts = await db.select({
+      transaction_id: transactionSplits.transaction_id,
+      category_id: transactionSplits.category_id,
+      category_name: categories.name,
+      amount_fx: transactionSplits.amount_fx,
+      amount_usd: transactionSplits.amount_usd,
+    }).from(transactionSplits)
+      .leftJoin(categories, eq(transactionSplits.category_id, categories.id))
+      .where(inArray(transactionSplits.transaction_id, rows.map((r) => r.id)))
+      .orderBy(transactionSplits.transaction_id, transactionSplits.position, transactionSplits.id);
+    const byTx = new Map<number, Part[]>();
+    for (const p of parts) {
+      const list = byTx.get(p.transaction_id) ?? [];
+      list.push({ category_id: p.category_id, category_name: p.category_name, amount: fromCents(p.amount_fx), amount_usd: fromCents(p.amount_usd) });
+      byTx.set(p.transaction_id, list);
+    }
+    return rows.map((r) => ({ ...r, splits: byTx.get(r.id) ?? [] }));
+  }
+
+  // A transaction as single-row endpoints return it: dollars, tags, splits,
+  // bank-import markers.
+  async function txView(row: typeof transactions.$inferSelect) {
+    const [withTags] = await attachTags([row]);
+    const [withSplits] = await attachSplits([withTags]);
+    return txToApi(importView(withSplits));
   }
 
   // For transfer legs, resolve the counterparty account so each row can render
@@ -336,11 +379,12 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
       }
       const categoryIds = parseIds(q.category_ids);
       if (categoryIds === null) return res.status(400).json({ error: "category_ids must be a comma-separated list of positive integers" });
-      if (categoryIds) conds.push(inArray(transactions.category_id, categoryIds));
+      // A split row matches when any of its parts is in the categories.
+      if (categoryIds) conds.push(inCategories(categoryIds));
       else {
         const categoryId = positiveIdParam(q.category_id);
         if (categoryId === null) return res.status(400).json({ error: "category_id must be a positive integer" });
-        if (categoryId !== undefined) conds.push(eq(transactions.category_id, categoryId));
+        if (categoryId !== undefined) conds.push(inCategories([categoryId]));
       }
       const amountMin = numParam(q.amount_min);
       if (amountMin === null || (amountMin !== undefined && (amountMin < 0 || amountMin > MAX_MONEY))) {
@@ -394,9 +438,14 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
       if (types === null) return res.status(400).json({ error: "types must be a comma-separated list of debit|credit|transfer" });
       if (types !== undefined) conds.push(inArray(transactions.type, types));
 
-      // Uncategorized only (category_id IS NULL).
+      // Uncategorized only (category_id IS NULL and not split).
       if (q.uncategorized === "1" || q.uncategorized === "true") {
-        conds.push(isNull(transactions.category_id));
+        conds.push(isNull(transactions.category_id), sql`NOT ${isSplitTx()}`);
+      }
+
+      // Bank import review: rows still awaiting review ("Unreviewed").
+      if (q.needs_review === "1" || q.needs_review === "true") {
+        conds.push(eq(transactions.needs_review, true));
       }
 
       // Free-text search across the exact amount, category name, or description.
@@ -410,8 +459,7 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         const like = `%${term.toLowerCase()}%`;
         const orParts = [
           sql`lower(${transactions.description}) like ${like}`,
-          inArray(
-            transactions.category_id,
+          inCategories(
             db.select({ id: categories.id }).from(categories).where(sql`lower(${categories.name}) like ${like}`),
           ),
         ];
@@ -442,6 +490,11 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
           transfer_group_id: transactions.transfer_group_id,
           transfer_direction: transactions.transfer_direction,
           exclude_from_reports: transactions.exclude_from_reports,
+          // Bank import (replicated from Cloud; defaults on Standalone).
+          external_id: transactions.external_id,
+          pending: transactions.pending,
+          needs_review: transactions.needs_review,
+          possible_duplicate_of: transactions.possible_duplicate_of,
           created_at: transactions.created_at,
         })
         .from(transactions)
@@ -462,7 +515,8 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         .from(transactions)
         .where(whereClause);
 
-      const enriched = (await attachTransferParties(await attachTags(rows))).map(txToApi);
+      const withSplits = await attachSplits(await attachTags(rows.map(importView)));
+      const enriched = (await attachTransferParties(withSplits)).map(txToApi);
       res.json({ rows: enriched, total: Number(total) });
     } catch (err) {
       console.error(err);
@@ -770,7 +824,7 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         for (const leg of legs) recordChange({ entity: "transaction", entityUuid: leg.uuid, op: "upsert" });
         return legs;
       });
-      res.status(201).json(rows.map(r => ({ ...txToApi(r), tags: [] })));
+      res.status(201).json(rows.map(r => ({ ...txToApi(importView(r)), tags: [], splits: [] })));
     } catch (err) {
       sendError(res, err, "Failed to create transfer");
     }
@@ -802,6 +856,8 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         if (existing.length !== 2 || !existing.some((row) => row.transfer_direction === "out") || !existing.some((row) => row.transfer_direction === "in")) {
           throw Object.assign(new Error("Linked transfer is incomplete and cannot be edited safely"), { status: 409 });
         }
+        // Imported legs keep their bank-owned amount, date and accounts.
+        if (existing.some((row) => row.external_id != null)) throw httpError(400, BANK_OWNED_MESSAGE, "bank_owned");
         const out = existing.find((row) => row.transfer_direction === "out")!;
         const incoming = existing.find((row) => row.transfer_direction === "in")!;
         const updatedAt = new Date().toISOString();
@@ -822,7 +878,7 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         recordChange({ entity: "transaction", entityUuid: updatedIn.uuid, op: "upsert" });
         return [updatedOut, updatedIn];
       });
-      res.json(rows.map((row) => ({ ...txToApi(row), tags: [] })));
+      res.json(rows.map((row) => ({ ...txToApi(importView(row)), tags: [], splits: [] })));
     } catch (err) {
       sendError(res, err, "Failed to update transfer");
     }
@@ -862,23 +918,71 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         recordChange({ entity: "transaction", entityUuid: inserted.uuid, op: "upsert" });
         return inserted;
       });
-      res.status(201).json({ ...txToApi(row), tags: [] });
+      res.status(201).json(await txView(row));
     } catch (err) {
       sendError(res, err, "Failed to create transaction");
     }
   });
 
+  // POST /api/transactions/review { ids: number[] } | { all: true }
+  // -> { reviewed: number }. Approves (clears needs_review on) the rows, as
+  // Cloud's endpoint of the same name does; each change syncs.
+  router.post("/review", async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as { ids?: unknown; all?: unknown };
+      if ((body.ids === undefined) === (body.all === undefined)) {
+        return res.status(400).json({ error: "Send exactly one of ids or all" });
+      }
+      let cond: SQL | undefined;
+      if (body.ids !== undefined) {
+        const ids = body.ids;
+        if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000 ||
+          !ids.every((id) => Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647)) {
+          return res.status(400).json({ error: "ids must be an array of 1-1000 transaction ids" });
+        }
+        cond = inArray(transactions.id, [...new Set(ids as number[])]);
+      } else if (body.all !== true) {
+        return res.status(400).json({ error: "all must be true" });
+      }
+      const reviewed = await runTransaction(db, async (tx) => {
+        const rows = await tx.update(transactions)
+          .set({ needs_review: false, updated_at: new Date().toISOString() })
+          .where(and(eq(transactions.needs_review, true), cond))
+          .returning({ uuid: transactions.uuid });
+        for (const r of rows) recordChange({ entity: "transaction", entityUuid: r.uuid, op: "upsert" });
+        return rows.length;
+      });
+      res.json({ reviewed });
+    } catch (err) {
+      sendError(res, err, "Failed to mark transactions reviewed");
+    }
+  });
+
   // PATCH /api/transactions/:id
+  // Optional needs_review (boolean) and splits ([{ category_id, amount }] in
+  // dollars: a list replaces the split, [] removes it, omitted keeps it).
+  // Mirrors Cloud's updateTransaction: an imported row's amount, date, type
+  // and account are bank-owned (400 bank_owned); a split row keeps its parts
+  // unless the edit replaces or removes them explicitly, so giving it one
+  // category without splits: [] is refused (409 split_category) rather than
+  // silently dropping the parts.
   router.patch("/:id", async (req, res) => {
     try {
       const id = parsePositiveId(req.params.id);
       if (id === null) return res.status(400).json({ error: "id must be a positive integer" });
-      const { account_id, category_id, date, description, amount_fx, exchange_rate, type, exclude_from_reports } = req.body;
+      const { account_id, category_id, date, description, amount_fx, exchange_rate, type, exclude_from_reports, needs_review, splits } = req.body;
       if (type !== "debit" && type !== "credit") {
         return res.status(400).json({ error: "type must be debit or credit; use the linked transfer endpoint for transfers" });
       }
       const validationError = validateTransactionBody(req.body as Record<string, unknown>);
       if (validationError) return res.status(400).json({ error: validationError });
+      if (needs_review !== undefined && typeof needs_review !== "boolean") return res.status(400).json({ error: "needs_review must be a boolean" });
+      let splitInput: SplitPartInput[] | undefined;
+      if (splits !== undefined) {
+        const parsed = parseSplitParts(splits, toCents);
+        if ("error" in parsed) return res.status(400).json({ error: parsed.error, code: "invalid_split" });
+        splitInput = parsed.parts;
+      }
 
       if (!(await ownsAccount(account_id))) return res.status(400).json({ error: "account not found" });
       if (!(await ownsCategory(category_id ?? null))) return res.status(400).json({ error: "category not found" });
@@ -901,17 +1005,50 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         if (current.type === "transfer") {
           throw Object.assign(new Error("Linked transfers must be edited as a pair"), { status: 409 });
         }
+        if (current.external_id != null &&
+          changesBankOwnedFields(current, { amount_fx: amountFx, date, type, account_id })) {
+          throw httpError(400, BANK_OWNED_MESSAGE, "bank_owned");
+        }
+
+        // The split after this edit (null = not split).
+        const existingParts = await splitPartsFor(tx, current.id);
+        let split: SplitPartInput[] | null;
+        if (splitInput !== undefined) {
+          split = splitInput.length ? splitInput : null;
+          if (split) {
+            if (category_id != null) throw httpError(400, "A split transaction has no category of its own", "invalid_split");
+            await validateSplit(tx, amountFx, type, split);
+          }
+        } else if (existingParts.length) {
+          if (category_id != null) throw httpError(409, SPLIT_CATEGORY_MESSAGE, "split_category");
+          split = existingParts.map((p) => ({ category_id: p.category_id, amount_fx: p.amount_fx }));
+          if (amountFx !== current.amount_fx) {
+            throw httpError(400, "This transaction is split: send new parts that add up to the new amount.", "split_mismatch");
+          }
+          await validateSplit(tx, amountFx, type, split, "split_mismatch");
+        } else {
+          split = null;
+        }
+        const categoryId = split ? null : (category_id ?? null);
+        const splitTouched = splitInput !== undefined && (split != null || existingParts.length > 0);
+        // Choosing a category for an Unreviewed row (or splitting it) reviews
+        // it, as on Cloud; an explicit needs_review wins.
+        const reviewed = (split && splitTouched) || (categoryId != null && categoryId !== current.category_id);
+        const nextNeedsReview = needs_review ?? (reviewed ? false : current.needs_review);
+
         const [updated] = await tx
           .update(transactions)
-          .set({ account_id, category_id: category_id ?? null, date, description, amount_fx: amountFx, exchange_rate: rate, amount_usd: amountUsd, type, exclude_from_reports, updated_at: new Date().toISOString() })
+          .set({ account_id, category_id: categoryId, date, description, amount_fx: amountFx, exchange_rate: rate, amount_usd: amountUsd, type, exclude_from_reports, needs_review: nextNeedsReview, updated_at: new Date().toISOString() })
           .where(and(eq(transactions.id, id)))
           .returning();
+        // Rewritten even when kept: a new exchange rate re-derives the parts' USD.
+        if (split || existingParts.length) await writeSplitParts(tx, updated, split);
         recomputeAccounts(tx, [current.account_id, updated.account_id]);
         recordChange({ entity: "transaction", entityUuid: updated.uuid, op: "upsert" });
         return updated;
       });
 
-      res.json({ ...txToApi(row), tags: [] });
+      res.json(await txView(row));
     } catch (err) {
       sendError(res, err, "Failed to update transaction");
     }

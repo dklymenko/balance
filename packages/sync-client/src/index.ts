@@ -7,6 +7,7 @@ export * from "./types.js";
 export * from "./uuid.js";
 export * from "./state.js";
 export * from "./ops.js";
+export * from "./splits.js";
 export * from "./outbox.js";
 export * from "./apply.js";
 export * from "./api.js";

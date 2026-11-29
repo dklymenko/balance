@@ -42,6 +42,7 @@ import Fab from "@/components/Fab";
 import TagPicker from "@/components/TagPicker";
 import OnboardingChecklist from "@/components/OnboardingChecklist";
 import EncryptionPrompt from "@/components/EncryptionPrompt";
+import { ApproveButton, ImportBadges, SplitBadge, isSplitTx, splitLabel, type SplitPart } from "@/components/TransactionMarkers";
 
 interface FullAccount extends Account {
   balance: number;
@@ -73,6 +74,14 @@ interface Transaction {
   transfer_from?: string | null;
   transfer_to?: string | null;
   tags: Tag[];
+  // Bank import, replicated from Balance Cloud (absent or default on a
+  // Standalone Desktop and from older servers).
+  imported?: boolean;
+  pending?: boolean;
+  needs_review?: boolean;
+  possible_duplicate_of?: string | null;
+  // Split Transaction parts ([] when not split).
+  splits?: SplitPart[];
 }
 
 type DisplayRow =
@@ -117,6 +126,7 @@ function accountLabel(tx: Transaction): string | null {
 // "Transfer" label passed in.
 function categoryText(tx: Transaction, transferLabel: string): string | null {
   if (tx.type === "transfer") return transferLabel;
+  if (isSplitTx(tx)) return splitLabel(tx);
   return tx.category_name;
 }
 
@@ -147,6 +157,8 @@ export default function Transactions() {
   const [filterAmountMax, setFilterAmountMax] = useState("");
   const [filterTagId, setFilterTagId] = useState<string>("all");
   const [filterRecent, setFilterRecent] = useState(false);
+  const [reviewOnly, setReviewOnly] = useState(false);
+  const [reviewBusy, setReviewBusy] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [formOpen, setFormOpen] = useState(false);
@@ -261,6 +273,7 @@ export default function Transactions() {
     }
     if (filterTagId !== "all") p.set("tag_id", filterTagId);
     if (filterRecent) p.set("recent", "1");
+    if (reviewOnly) p.set("needs_review", "1");
     if (search.trim()) p.set("search", search.trim());
     return p;
   }
@@ -310,7 +323,7 @@ export default function Transactions() {
     const t = setTimeout(() => loadPage(true), 250);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedAccountIds, selectedCategoryIds, uncategorizedOnly, selectedTypes, dateFrom, dateTo, filterAmountMin, filterAmountExact, filterAmountMax, filterTagId, filterRecent, search]);
+  }, [selectedAccountIds, selectedCategoryIds, uncategorizedOnly, selectedTypes, dateFrom, dateTo, filterAmountMin, filterAmountExact, filterAmountMax, filterTagId, filterRecent, reviewOnly, search]);
 
   // Group transfer pairs using their explicit direction. Legs that carry a
   // transfer_group_id pair exactly by it; the date+amount heuristic only
@@ -523,6 +536,29 @@ export default function Transactions() {
     }
   }
 
+  // Approve (clear needs_review on) one row; on a Synced Desktop the change
+  // syncs to Balance Cloud like any other edit.
+  async function handleApprove(tx: { id: number }) {
+    setReviewBusy(true);
+    try {
+      await requireOk(await fetch("/api/transactions/review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: [tx.id] }),
+      }), "Couldn't approve the transaction.");
+      if (reviewOnly) {
+        setTxList((prev) => prev.filter((t) => t.id !== tx.id));
+        setTotal((n) => Math.max(0, n - 1));
+      } else {
+        setTxList((prev) => prev.map((t) => (t.id === tx.id ? { ...t, needs_review: false } : t)));
+      }
+    } catch (error) {
+      setImportMsg(`Error: ${error instanceof Error ? error.message : "Couldn't approve the transaction."}`);
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
   async function handleDelete(ids: number[]) {
     try {
       if (ids.length === 0) return;
@@ -657,7 +693,7 @@ export default function Transactions() {
 
   const hasFilters = selectedAccountIds.size > 0 || selectedCategoryIds.size > 0 || uncategorizedOnly
     || selectedTypes.size > 0 || !!dateFrom || !!dateTo || !!filterAmountMin || !!filterAmountExact || !!filterAmountMax
-    || filterTagId !== "all" || filterRecent;
+    || filterTagId !== "all" || filterRecent || reviewOnly;
 
   // Number of distinct active filter groups -- shown as a badge on the Filter button.
   const activeFilterCount =
@@ -667,7 +703,8 @@ export default function Transactions() {
     (dateFrom || dateTo ? 1 : 0) +
     (filterAmountMin || filterAmountExact || filterAmountMax ? 1 : 0) +
     (filterTagId !== "all" ? 1 : 0) +
-    (filterRecent ? 1 : 0);
+    (filterRecent ? 1 : 0) +
+    (reviewOnly ? 1 : 0);
 
   function clearFilters() {
     setSelectedAccountIds(new Set());
@@ -682,6 +719,7 @@ export default function Transactions() {
     setFilterAmountMax("");
     setFilterTagId("all");
     setFilterRecent(false);
+    setReviewOnly(false);
   }
 
   function clearFiltersAndSearch() {
@@ -939,9 +977,11 @@ export default function Transactions() {
                                     : <span className="text-muted-foreground">{t("tx.uncategorized")}</span>}
                               </div>
                               <div className="flex items-center gap-1.5">
-                                {tx.category_name && tx.description && (
+                                {(tx.category_name || isSplitTx(tx)) && tx.description && (
                                   <span className="text-xs text-muted-foreground line-clamp-1" title={tx.description}>{tx.description}</span>
                                 )}
+                                <SplitBadge tx={tx} />
+                                <ImportBadges tx={tx} t={t} />
                                 {tx.exclude_from_reports && (
                                   <Badge variant="outline" className="text-[10px] gap-1 text-amber-600 border-amber-300">
                                     <EyeOff className="w-2.5 h-2.5" /> {t("tx.notInReports")}
@@ -968,6 +1008,7 @@ export default function Transactions() {
                             </TableCell>
                             <TableCell>
                               <div className="flex items-center gap-0.5">
+                                <ApproveButton tx={tx} t={t} onApprove={handleApprove} disabled={reviewBusy} />
                                 {/* Exclude-from-reports toggle -- advanced power users only. */}
                                 {advanced && (
                                 <Button
@@ -1061,6 +1102,9 @@ export default function Transactions() {
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-sm font-medium">{tx.description || catText || "--"}</div>
                             <div className="truncate text-xs text-muted-foreground">{sub}</div>
+                            {(tx.needs_review || tx.pending || (tx.imported && tx.possible_duplicate_of)) && (
+                              <div className="mt-0.5 flex flex-wrap gap-1"><ImportBadges tx={tx} t={t} /></div>
+                            )}
                           </div>
                           <div className={cn("shrink-0 whitespace-nowrap text-base font-semibold tabular-nums", txAmountClass(tx.type))}
                             aria-label={`${t(`txType.${tx.type}`)} ${USD.format(tx.amount_usd)}`}>
@@ -1115,6 +1159,7 @@ export default function Transactions() {
             amountExact={filterAmountExact} setAmountExact={setFilterAmountExact}
             amountMax={filterAmountMax} setAmountMax={setFilterAmountMax}
             recent={filterRecent} setRecent={setFilterRecent}
+            reviewOnly={reviewOnly} setReviewOnly={setReviewOnly}
             onClear={clearFilters}
           />
         </DialogContent>
