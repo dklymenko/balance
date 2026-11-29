@@ -34,6 +34,7 @@ import { txTypeLabel } from "@/lib/txType";
 import TagPicker from "./TagPicker";
 import { ACCOUNT_GROUPS } from "@/lib/accountGroups";
 import { localYmd } from "@/lib/dateFilters";
+import { rankCategoryMatches } from "@/lib/categorySearch";
 
 interface Tag {
   id: number;
@@ -118,7 +119,9 @@ export function CategoryCell({ categories, value, onChange, type, ariaLabel = "T
   ariaLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
   const allowed = (c: Category) => !type || categoryMatchesType(c, type);
+  const matches = search.trim() ? rankCategoryMatches(categories.filter(allowed), search, categories) : null;
   const parents = categories.filter(c =>
     c.parent_id === null && (allowed(c) || categories.some(ch => ch.parent_id === c.id && allowed(ch))));
   const selected = categories.find(c => c.id === value);
@@ -129,7 +132,7 @@ export function CategoryCell({ categories, value, onChange, type, ariaLabel = "T
     : "";
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setSearch(""); }}>
       <PopoverTrigger asChild>
         <Button type="button" variant="outline" role="combobox" aria-label={ariaLabel}
           className="h-8 w-56 justify-between font-normal text-sm px-2">
@@ -140,15 +143,24 @@ export function CategoryCell({ categories, value, onChange, type, ariaLabel = "T
         </Button>
       </PopoverTrigger>
       <PopoverContent className="p-0 w-64" align="start">
-        <Command>
-          <CommandInput placeholder="Search…" />
+        <Command shouldFilter={false}>
+          <CommandInput placeholder="Search…" value={search} onValueChange={setSearch} />
           <CommandList className="max-h-56 overflow-y-auto">
             <CommandEmpty>No category found.</CommandEmpty>
-            <CommandItem value="none" onSelect={() => { onChange(null); setOpen(false); }}>
-              <Check className={cn("mr-2 h-4 w-4", value === null ? "opacity-100" : "opacity-0")} />
-              <span className="text-muted-foreground">None</span>
-            </CommandItem>
-            {parents.map(parent => {
+            {!matches && (
+              <CommandItem value="none" onSelect={() => { onChange(null); setOpen(false); }}>
+                <Check className={cn("mr-2 h-4 w-4", value === null ? "opacity-100" : "opacity-0")} />
+                <span className="text-muted-foreground">None</span>
+              </CommandItem>
+            )}
+            {matches?.map(({ category, label: matchLabel }) => (
+              <CommandItem key={category.id} value={String(category.id)}
+                onSelect={() => { onChange(category.id); setOpen(false); setSearch(""); }}>
+                <Check className={cn("mr-2 h-4 w-4", value === category.id ? "opacity-100" : "opacity-0")} />
+                {matchLabel}
+              </CommandItem>
+            ))}
+            {!matches && parents.map(parent => {
               const children = categories.filter(c => c.parent_id === parent.id && allowed(c));
               return (
                 <CommandGroup key={parent.id} heading={parent.name}>

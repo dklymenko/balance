@@ -225,7 +225,9 @@ export default function Accounts() {
         </div>
       </div>
 
-      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_16rem] lg:items-start lg:gap-8">
+      {/* The account list stays at most 36rem wide so each balance sits close
+          to its account name on wide screens; the summary panel takes the right. */}
+      <div className="lg:grid lg:grid-cols-[minmax(0,36rem)_16rem] lg:items-start lg:justify-between lg:gap-8">
       {/* Main column: net-worth headline (mobile), inactive toggle, account groups. */}
       <div className="min-w-0 space-y-6">
       {/* Net worth headline -- shown on mobile/tablet; desktop uses the side panel. */}

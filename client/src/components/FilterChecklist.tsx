@@ -1,6 +1,7 @@
 import { type ReactNode } from "react";
 import { Check } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { rankCategoryGroups } from "@/lib/categorySearch";
 
 // Multi-select checklist building blocks shared by the Transactions filter
 // and the Reports filters, so both pick categories and labels the same way.
@@ -47,9 +48,11 @@ export function categoryGroups<C extends ChecklistCategory>(categories: C[]): Ca
 }
 
 // Hierarchical category checklist: ticking a parent ticks it AND all of its
-// children; children can still be toggled one by one.
-export function CategoryChecklist({ categories, selected, onChange }: {
+// children; children can still be toggled one by one. With a search `query`,
+// only matching groups are listed, best match first (see rankCategoryGroups).
+export function CategoryChecklist({ categories, selected, onChange, query = "" }: {
   categories: ChecklistCategory[];
+  query?: string;
   selected: Set<number>;
   onChange: (next: Set<number>) => void;
 }) {
@@ -68,7 +71,7 @@ export function CategoryChecklist({ categories, selected, onChange }: {
 
   return (
     <>
-      {categoryGroups(categories).map(({ parent, children }) => {
+      {rankCategoryGroups(categoryGroups(categories), query).map(({ parent, children }) => {
         const groupIds = [parent.id, ...children.map((c) => c.id)];
         return (
           <div key={parent.id}>

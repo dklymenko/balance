@@ -41,6 +41,18 @@ describe("GET /api/accounts", () => {
     expect(Number.isNaN(Date.parse(res.body[0].last_activity_at))).toBe(false);
   });
 
+  it("dates last_activity_at by the newest transaction or adjustment, not metadata edits", async () => {
+    const { app, db } = await makeApp();
+    const created = (await request(app).post("/api/accounts").send(BASE_ACCOUNT)).body;
+    await db.update(accounts).set({ created_at: "2026-01-01T00:00:00.000Z" }).where(eq(accounts.id, created.id));
+    await request(app).patch(`/api/accounts/${created.id}`).send({ name: "Renamed" });
+    expect((await request(app).get("/api/accounts")).body[0].last_activity_at).toBe("2026-01-01T00:00:00.000Z");
+
+    await request(app).post(`/api/accounts/${created.id}/correct`).send({ balance: 5, reason: "Count", date: "2026-02-01" });
+    const after = (await request(app).get("/api/accounts")).body[0].last_activity_at;
+    expect(after > "2026-01-01T00:00:00.000Z").toBe(true);
+  });
+
   it("includes has_recent_adjustment as false by default", async () => {
     const { app } = await makeApp();
     await request(app).post("/api/accounts").send(BASE_ACCOUNT);
@@ -90,6 +102,14 @@ describe("PATCH /api/accounts/:id", () => {
     const res = await request(app).patch(`/api/accounts/${created.id}`).send({ balance: 500, reason: "reconcile" });
     expect(res.status).toBe(400);
     expect(res.body.error).toMatch(/correction transaction/);
+    expect((await request(app).get("/api/accounts")).body[0].balance).toBe(0);
+  });
+
+  it("still sets the balance when creating an account", async () => {
+    const { app } = await makeApp();
+    const res = await request(app).post("/api/accounts").send({ ...BASE_ACCOUNT, balance: 250, balance_usd: 250 });
+    expect(res.status).toBe(201);
+    expect(res.body.balance).toBe(250);
   });
 
   it("corrects the balance with an excluded ledger transaction", async () => {

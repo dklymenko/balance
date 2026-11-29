@@ -32,11 +32,29 @@ export interface Account {
 }
 
 export const STALE_ACCOUNT_DAYS = 14;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-export function isAccountStale(account: Pick<Account, "is_active" | "last_activity_at">, now = Date.now()): boolean {
-  if (account.is_active === false || !account.last_activity_at) return false;
+// Whole days since the account was last brought up to date (its newest
+// transaction or balance change), or null when it shouldn't be flagged:
+// inactive accounts, and investment/RSU accounts whose value moves with
+// market prices rather than entries.
+export function staleDays(
+  account: Pick<Account, "is_active" | "last_activity_at" | "account_type" | "liquidity_type">,
+  now = Date.now(),
+): number | null {
+  if (account.is_active === false || !account.last_activity_at) return null;
+  if (account.account_type === "RSU" || account.liquidity_type === "Invested") return null;
   const updatedAt = Date.parse(account.last_activity_at);
-  return Number.isFinite(updatedAt) && now - updatedAt >= STALE_ACCOUNT_DAYS * 24 * 60 * 60 * 1000;
+  if (!Number.isFinite(updatedAt)) return null;
+  const days = Math.floor((now - updatedAt) / DAY_MS);
+  return days >= STALE_ACCOUNT_DAYS ? days : null;
+}
+
+export function isAccountStale(
+  account: Pick<Account, "is_active" | "last_activity_at" | "account_type" | "liquidity_type">,
+  now = Date.now(),
+): boolean {
+  return staleDays(account, now) !== null;
 }
 
 const USD = new Intl.NumberFormat("en-US", {
@@ -73,6 +91,7 @@ interface Props {
 
 export default function SortableAccountRow({ account, editMode = false, onEdit, onDelete }: Props) {
   const t = useT();
+  const stale = staleDays(account);
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
     useSortable({ id: account.id });
 
@@ -105,10 +124,10 @@ export default function SortableAccountRow({ account, editMode = false, onEdit, 
       <button
         type="button"
         onClick={() => onEdit(account)}
-        className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 rounded-sm px-2 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(0.75rem,1fr)_auto] items-start gap-2 rounded-sm px-2 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <div className="min-w-0 space-y-1">
-          <p className={`truncate text-[15px] font-medium leading-none ${account.is_active === false ? "text-muted-foreground" : ""}`}>
+          <p className={`truncate text-[15px] font-medium leading-5 ${account.is_active === false ? "text-muted-foreground" : ""}`}>
             {account.name}
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -123,26 +142,29 @@ export default function SortableAccountRow({ account, editMode = false, onEdit, 
             {account.ticker && (
               <Badge variant="secondary" className="text-xs">{account.ticker}</Badge>
             )}
-            {isAccountStale(account) && (
-              <Badge variant="outline" className="gap-1 border-amber-500/60 text-xs text-amber-700 dark:text-amber-300">
-                <Clock3 className="h-3 w-3" /> Not updated 14d+
-              </Badge>
-            )}
           </div>
         </div>
 
-        <div className="min-w-28 shrink-0 text-right">
-          <p className={`text-[15px] font-semibold tabular-nums ${balanceClass(effectiveValue(account))}`}>
+        {/* Dotted leader ties the name to its balance across the gap. */}
+        <span aria-hidden="true" className="mt-[15px] border-b border-dotted border-muted-foreground/40" />
+
+        <div className="shrink-0 text-right">
+          <p className={`text-[15px] font-semibold leading-5 tabular-nums ${balanceClass(effectiveValue(account))}`}>
             {account.account_type === "RSU"
               ? USD.format(effectiveValue(account))
               : formatNative(account.balance, account.base_currency)}
           </p>
           {account.base_currency !== "USD" && account.account_type !== "RSU" && (
-            <p className="text-xs text-muted-foreground">≈ {USD.format(account.balance_usd)}</p>
+            <p className="mt-1 text-xs text-muted-foreground">≈ {USD.format(account.balance_usd)}</p>
           )}
           {account.account_type === "RSU" && account.shares_quantity != null && (
-            <p className="text-xs text-muted-foreground">
+            <p className="mt-1 text-xs text-muted-foreground">
               {account.shares_quantity.toFixed(2)} sh @ {USD.format(account.current_price_usd ?? 0)}
+            </p>
+          )}
+          {stale !== null && (
+            <p className="mt-1 flex items-center justify-end gap-1 text-xs text-muted-foreground" title={`No transactions or balance changes in ${stale} days`}>
+              <Clock3 className="h-3 w-3" aria-hidden="true" /> Not updated in {stale} days
             </p>
           )}
         </div>

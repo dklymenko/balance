@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronsUpDown, ChevronRight, ChevronDown, Plus, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { rankCategoryMatches } from "@/lib/categorySearch";
 import { tagColor } from "@/components/TagPicker";
 import PageContainer from "@/components/PageContainer";
 import { Button } from "@/components/ui/button";
@@ -118,6 +119,7 @@ export default function Categories() {
   const [newParentId, setNewParentId] = useState<string>("none");
   const [newKind, setNewKind] = useState<"income" | "expense" | "both">("expense");
   const [parentOpen, setParentOpen] = useState(false);
+  const [parentSearch, setParentSearch] = useState("");
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -452,7 +454,7 @@ export default function Categories() {
             </div>
             <div className="space-y-1.5">
               <Label>Parent (optional)</Label>
-              <Popover open={parentOpen} onOpenChange={setParentOpen}>
+              <Popover open={parentOpen} onOpenChange={(next) => { setParentOpen(next); if (!next) setParentSearch(""); }}>
                 <PopoverTrigger asChild>
                   <Button
                     type="button"
@@ -474,23 +476,25 @@ export default function Categories() {
                   style={{ width: "var(--radix-popover-trigger-width)" }}
                   align="start"
                 >
-                  <Command>
-                    <CommandInput placeholder="Search parent categories…" />
+                  <Command shouldFilter={false}>
+                    <CommandInput placeholder="Search parent categories…" value={parentSearch} onValueChange={setParentSearch} />
                     <CommandList>
                       <CommandEmpty>No category found.</CommandEmpty>
                       <CommandGroup>
-                        <CommandItem
-                          value="none"
-                          onSelect={() => { setNewParentId("none"); setParentOpen(false); }}
-                        >
-                          <Check className={cn("mr-2 h-4 w-4", newParentId === "none" ? "opacity-100" : "opacity-0")} />
-                          Top-level
-                        </CommandItem>
-                        {parents.map(p => (
+                        {!parentSearch.trim() && (
+                          <CommandItem
+                            value="none"
+                            onSelect={() => { setNewParentId("none"); setParentOpen(false); }}
+                          >
+                            <Check className={cn("mr-2 h-4 w-4", newParentId === "none" ? "opacity-100" : "opacity-0")} />
+                            Top-level
+                          </CommandItem>
+                        )}
+                        {rankCategoryMatches(parents, parentSearch).map(({ category: p }) => (
                           <CommandItem
                             key={p.id}
-                            value={p.name}
-                            onSelect={() => { setNewParentId(String(p.id)); setParentOpen(false); }}
+                            value={String(p.id)}
+                            onSelect={() => { setNewParentId(String(p.id)); setParentOpen(false); setParentSearch(""); }}
                           >
                             <Check className={cn("mr-2 h-4 w-4", newParentId === String(p.id) ? "opacity-100" : "opacity-0")} />
                             {p.name}

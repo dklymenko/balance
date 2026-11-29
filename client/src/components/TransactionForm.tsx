@@ -33,6 +33,7 @@ import { ACCOUNT_GROUPS } from "@/lib/accountGroups";
 import { hasOperator, parseAmountInput } from "@/lib/calc";
 import { getRecentCategoryIds, pushRecentCategory } from "@/lib/recentCategories";
 import { categoryColor } from "@/lib/categoryColors";
+import { rankCategoryMatches } from "@/lib/categorySearch";
 
 export interface Tag {
   id: number;
@@ -241,32 +242,12 @@ export default function TransactionForm({
     [compatibleCategories],
   );
 
-  // Put the strongest top-level match first while retaining the existing grouped
-  // list. This keeps "Food" ahead of a nested result such as "Baby food".
-  const rankedParentCategories = useMemo(() => {
-    const query = categorySearch.trim().toLocaleLowerCase();
-    if (!query) return parentCategories;
-
-    const score = (name: string, topLevel: boolean) => {
-      const normalized = name.toLocaleLowerCase();
-      if (normalized === query) return topLevel ? 0 : 1;
-      if (normalized.startsWith(query)) return topLevel ? 2 : 3;
-      if (normalized.includes(query)) return topLevel ? 4 : 5;
-      return Number.POSITIVE_INFINITY;
-    };
-
-    return parentCategories
-      .map((parent, index) => {
-        const children = compatibleCategories.filter(c => c.parent_id === parent.id);
-        const bestScore = Math.min(
-          compatibleCategoryIds.has(parent.id) ? score(parent.name, true) : Number.POSITIVE_INFINITY,
-          ...children.map(child => score(child.name, false)),
-        );
-        return { parent, index, bestScore };
-      })
-      .sort((a, b) => a.bestScore - b.bestScore || a.index - b.index)
-      .map(({ parent }) => parent);
-  }, [categorySearch, compatibleCategories, compatibleCategoryIds, parentCategories]);
+  // While typing, a flat ranked list (top-level matches first, then prefix
+  // before substring, then A–Z); with no query, the grouped tree.
+  const categoryMatches = useMemo(
+    () => (categorySearch.trim() ? rankCategoryMatches(compatibleCategories, categorySearch, categories) : null),
+    [categorySearch, compatibleCategories, categories],
+  );
 
   // Quick-pick chips: the selected category (if any) first, then recently used
   // categories, padded with top-level categories -- deduped, capped at 6.
@@ -488,7 +469,7 @@ export default function TransactionForm({
                   }}
                   align="start"
                 >
-                  <Command>
+                  <Command shouldFilter={false}>
                     <CommandInput
                       placeholder="Search categories…"
                       value={categorySearch}
@@ -505,7 +486,18 @@ export default function TransactionForm({
                       }}
                     >
                       <CommandEmpty>No category found.</CommandEmpty>
-                      {rankedParentCategories.map((parent) => {
+                      {categoryMatches
+                        ? categoryMatches.map(({ category, label }) => (
+                            <CommandItem
+                              key={category.id}
+                              value={`${category.id}`}
+                              onSelect={() => { setCategoryId(category.id); setCategoryOpen(false); }}
+                            >
+                              <Check className={cn("mr-2 h-4 w-4", categoryId === category.id ? "opacity-100" : "opacity-0")} />
+                              {label}
+                            </CommandItem>
+                          ))
+                        : parentCategories.map((parent) => {
                         const children = compatibleCategories.filter(c => c.parent_id === parent.id);
                         return (
                           <CommandGroup key={parent.id} heading={parent.name}>
