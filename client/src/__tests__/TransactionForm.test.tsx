@@ -211,9 +211,8 @@ describe("TransactionForm -- category search", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "Category" }));
     fireEvent.change(await screen.findByPlaceholderText("Search categories…"), { target: { value: "food" } });
 
-    const topLevel = await screen.findByText("Food", { selector: "[cmdk-item]" });
-    const child = await screen.findByText("Baby food", { selector: "[cmdk-item]" });
-    expectBefore(topLevel, child);
+    const items = await screen.findAllByRole("option");
+    expect(items.map((i) => i.textContent)).toEqual(["Food", "Baby › Baby food"]);
   });
 
   it("shows only income-compatible categories for an income transaction", async () => {

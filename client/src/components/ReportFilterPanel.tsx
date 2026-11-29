@@ -9,6 +9,7 @@ import { CategoryChecklist, CheckRow, categoryGroups, categorySelectionChips, ty
 import { visibleAccounts } from "@/lib/accountVisibility";
 import { ACCOUNT_GROUPS } from "@/lib/accountGroups";
 import { useMediaQuery } from "@/lib/useMediaQuery";
+import { rankCategoryGroups } from "@/lib/categorySearch";
 import { useT } from "@/lib/i18n";
 
 export interface ReportTag { id: number; name: string }
@@ -173,15 +174,8 @@ export default function ReportFilterBar(p: ReportFilterBarProps) {
   const accNames = shownAccounts.filter((a) => value.accountIds.has(a.id)).map((a) => a.name);
 
   // Category search keeps a whole group when its parent matches, otherwise
-  // just the matching children under their parent.
-  const q = catQuery.trim().toLowerCase();
-  const filteredCats = q
-    ? categoryGroups(p.categories).flatMap(({ parent, children }) => {
-        if (parent.name.toLowerCase().includes(q)) return [parent, ...children];
-        const kids = children.filter((c) => c.name.toLowerCase().includes(q));
-        return kids.length ? [parent, ...kids] : [];
-      })
-    : p.categories;
+  // just the matching children under their parent; best matches first.
+  const hasCatMatches = rankCategoryGroups(categoryGroups(p.categories), catQuery).length > 0;
   const aq = accQuery.trim().toLowerCase();
 
   return (
@@ -205,8 +199,8 @@ export default function ReportFilterBar(p: ReportFilterBarProps) {
           onClear={() => onChange({ ...value, categoryIds: new Set() })}>
           <SearchBox value={catQuery} onChange={setCatQuery} placeholder="Search categories" />
           <ScrollBody>
-            {filteredCats.length > 0
-              ? <CategoryChecklist categories={filteredCats} selected={value.categoryIds}
+            {hasCatMatches
+              ? <CategoryChecklist categories={p.categories} query={catQuery} selected={value.categoryIds}
                   onChange={(categoryIds) => onChange({ ...value, categoryIds })} />
               : <Empty>No categories match.</Empty>}
           </ScrollBody>
