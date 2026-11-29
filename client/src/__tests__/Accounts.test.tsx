@@ -178,3 +178,13 @@ describe("account freshness", () => {
     expect(screen.getAllByText(/Not updated in/)).toHaveLength(1);
   });
 });
+
+describe("Accounts page — readability on wide screens", () => {
+  it("caps the list width and links each name to its balance with a leader", async () => {
+    const { container } = render(<Accounts />);
+    await screen.findByText("BofA Check");
+    expect(container.querySelector('[class*="lg:grid-cols-[minmax(0,36rem)_16rem]"]')).not.toBeNull();
+    const row = screen.getByText("BofA Check").closest("button")!;
+    expect(row.querySelector("span.border-dotted[aria-hidden='true']")).not.toBeNull();
+  });
+});
