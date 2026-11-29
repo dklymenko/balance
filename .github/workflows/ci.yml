@@ -30,6 +30,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # packages/core/src and packages/sync-client/src are shared with Balance
+      # Cloud and must match the checked-in hash manifest. See "Shared code"
+      # in README.md.
+      - name: Shared code matches its manifest
+        run: npm run shared:check
+
       # Keep CI on the same supported path documented for source users. Verify
       # builds shared workspaces before tests, then checks both native ABIs.
       - name: Verify repository
