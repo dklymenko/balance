@@ -102,6 +102,14 @@ describe("PATCH /api/accounts/:id", () => {
     const res = await request(app).patch(`/api/accounts/${created.id}`).send({ balance: 500, reason: "reconcile" });
     expect(res.status).toBe(400);
     expect(res.body.error).toMatch(/correction transaction/);
+    expect((await request(app).get("/api/accounts")).body[0].balance).toBe(0);
+  });
+
+  it("still sets the balance when creating an account", async () => {
+    const { app } = await makeApp();
+    const res = await request(app).post("/api/accounts").send({ ...BASE_ACCOUNT, balance: 250, balance_usd: 250 });
+    expect(res.status).toBe(201);
+    expect(res.body.balance).toBe(250);
   });
 
   it("corrects the balance with an excluded ledger transaction", async () => {

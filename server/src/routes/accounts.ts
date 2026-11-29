@@ -430,7 +430,7 @@ export function createAccountsRouter(db: DrizzleDB) {
           }).returning();
           recordChange({ entity: "account_adjustment", entityUuid: adj.uuid, op: "upsert" });
         } else if (typeof requestedBalance === "number" && requestedBalance !== current.balance) {
-          throw Object.assign(new Error("existing account balance cannot be changed directly; create a correction transaction"), { status: 400 });
+          throw Object.assign(new Error("An existing account's balance can't be changed directly. Use Correct balance… to record a correction transaction for the difference."), { status: 400 });
         }
         if (body.is_default === true) await clearOtherDefaults(tx, id);
         await tx.update(accounts).set(fields)
