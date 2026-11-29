@@ -97,6 +97,7 @@ export function upsertTransactionOp(
       description: row.description,
       amount_fx: row.amount_fx,
       exchange_rate: row.exchange_rate,
+      amount_usd: row.amount_usd,
       type: row.type,
       transfer_group_id: row.transfer_group_id,
       transfer_direction: row.transfer_direction,
