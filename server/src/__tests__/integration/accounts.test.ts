@@ -201,10 +201,11 @@ describe("PATCH /api/accounts/:id", () => {
     const { app } = await makeApp();
     const rsu = (await request(app).post("/api/accounts").send({
       ...BASE_ACCOUNT, name: "Equity", account_type: "RSU", liquidity_type: "Invested",
-      shares_quantity: 1_000_000_000, current_price_usd: 1,
+      shares_quantity: 1_000_000, current_price_usd: 1,
     })).body;
+    // $100 per share is a valid price, but 1,000,000 shares x $100 exceeds MAX_CENTS.
     const res = await request(app).patch(`/api/accounts/${rsu.id}`).send({
-      current_price_usd: 1_000_000_000_000,
+      current_price_usd: 100,
     });
     expect(res.status).toBe(400);
     expect((await request(app).get("/api/accounts")).body[0].current_price_usd).toBe(1);

@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { DrizzleDB } from "../db/types.js";
 import { runTransaction } from "../db/tx.js";
 import { accounts, accountAdjustments, categories, transactions } from "../db/schema.js";
-import { assertStorableCents, deriveMarketValueCents, deriveUsdCents, fromCents, toCents } from "../lib/finance.js";
+import { assertStorableCents, deriveMarketValueCents, deriveUsdCents, fromCents, storedMarketValueCents, toCents } from "../lib/finance.js";
 import { recomputeAccountBalance } from "../lib/recompute.js";
 import { recordChange } from "../lib/ledgerHooks.js";
 import { isRealDate, parsePositiveId, sendError } from "../lib/validation.js";
@@ -29,7 +29,7 @@ function enrich(account: AccountRow) {
     has_recent_adjustment: Boolean(rest.has_recent_adjustment ?? false),
   };
   if (rest.account_type === "RSU" && rest.shares_quantity != null && rest.current_price_usd != null) {
-    return { ...base, market_value: fromCents(deriveMarketValueCents(rest.shares_quantity, rest.current_price_usd)) };
+    return { ...base, market_value: fromCents(storedMarketValueCents(rest.shares_quantity, rest.current_price_usd)) };
   }
   return { ...base, market_value: null };
 }

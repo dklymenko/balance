@@ -1,5 +1,7 @@
-// Device-side Balance sync. The package owns the replica schema so foreign-key
-// cascade rules and synchronization behavior have one implementation.
+// @balance/sync-client — the device-side half of Balance sync, shared by the
+// iPhone app and the Desktop shell (vendored as a tarball, Desktop
+// convention). The package owns the device-local schema so every replica's
+// FK cascade rules mirror the server's identically.
 export * from "./schema.js";
 export * from "./types.js";
 export * from "./uuid.js";

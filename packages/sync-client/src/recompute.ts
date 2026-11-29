@@ -1,5 +1,6 @@
-// All balance writes flow through recomputeAccountBalance(). Incremental
-// deltas are deliberately avoided: balance is a pure
+// All balance writes flow through recomputeAccountBalance(), the device-side
+// half of the frozen-delta invariant. The old incremental
+// applyAccountDelta() path is intentionally not ported: balance is a pure
 // function of replicated state, so any two replicas holding the same rows
 // show identical balances.
 import { eq } from "drizzle-orm";
@@ -13,7 +14,7 @@ export function recomputeAccountBalance(exec: DbExecutor, accountId: number): vo
     .from(accounts)
     .where(eq(accounts.id, accountId))
     .get();
-  if (!acct) return; // deleted concurrently -- nothing to write
+  if (!acct) return; // deleted concurrently — nothing to write
 
   const txs = exec
     .select({

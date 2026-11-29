@@ -1,5 +1,5 @@
 // Archive v1 export for the device ledger: the uuid-extended
-// archive that enrollment POSTs to /api/sync/import -- the server preserves
+// archive that enrollment POSTs to /api/sync/import — the server preserves
 // the uuids, so every local row acquires server identity with nothing
 // re-downloaded.
 import { asc, inArray } from "drizzle-orm";

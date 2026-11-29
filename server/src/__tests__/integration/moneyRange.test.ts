@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import request from "supertest";
 import Database from "better-sqlite3";
+import { MAX_CENTS } from "@balance/core";
+import { eq } from "drizzle-orm";
+import { accounts, transactions } from "../../db/schema.js";
 import { createApp } from "../../app.js";
 import { createTestDb } from "../../test/db.js";
 
@@ -23,6 +26,9 @@ const account = {
 // The largest amount and rate each validator accepts on its own.
 const MAX_AMOUNT = 1e12;
 const MAX_RATE = 1e9;
+// The largest amount the ledger stores: MAX_CENTS, the Cloud (PostgreSQL int)
+// limit, expressed in the API's dollars.
+const MAX_STORABLE = MAX_CENTS / 100;
 
 async function makeAccount(app: ReturnType<typeof createApp>, overrides = {}) {
   const res = await request(app).post("/api/accounts").send({ ...account, ...overrides });
@@ -108,17 +114,68 @@ describe("derived money values stay inside the storable cents range", () => {
     const app = await makeApp();
     const acct = await makeAccount(app);
     const res = await request(app).post("/api/transactions").send({
-      account_id: acct.id, date: "2026-01-15", amount_fx: MAX_AMOUNT, exchange_rate: 1, type: "debit",
+      account_id: acct.id, date: "2026-01-15", amount_fx: MAX_STORABLE, exchange_rate: 1, type: "debit",
     });
     expect(res.status).toBe(201);
-    expect(res.body.amount_usd).toBe(MAX_AMOUNT);
+    expect(res.body.amount_usd).toBe(MAX_STORABLE);
+  });
+
+  it("rejects one cent above MAX_CENTS so a Synced ledger never holds a value Cloud cannot store", async () => {
+    const app = await makeApp();
+    const acct = await makeAccount(app);
+    const res = await request(app).post("/api/transactions").send({
+      account_id: acct.id, date: "2026-01-15", amount_fx: (MAX_CENTS + 1) / 100, exchange_rate: 1, type: "debit",
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/supported money range/);
+  });
+
+  it("lets an account balance aggregate past MAX_CENTS from in-range rows", async () => {
+    // Balances are derived and never sync; Standalone ledgers from before the
+    // limit was lowered may already hold such balances and must stay writable.
+    const app = await makeApp();
+    const acct = await makeAccount(app);
+    for (const date of ["2026-01-15", "2026-01-16"]) {
+      const res = await request(app).post("/api/transactions").send({
+        account_id: acct.id, date, amount_fx: MAX_STORABLE, exchange_rate: 1, type: "credit",
+      });
+      expect(res.status).toBe(201);
+    }
+    const fresh = (await request(app).get("/api/accounts")).body[0];
+    expect(fresh.balance).toBe(MAX_CENTS * 2 / 100);
+  });
+
+  it("still reads and edits a legacy row and RSU valuation stored above MAX_CENTS", async () => {
+    const db = await createTestDb();
+    const app = createApp(db);
+    const acct = await makeAccount(app);
+    const rsu = await makeAccount(app, {
+      name: "Synthetic RSU", account_type: "RSU", liquidity_type: "Invested", shares_quantity: 1, current_price_usd: 1,
+    });
+    // Written directly, as an older Desktop build (1e14 limit) could have.
+    db.update(accounts).set({ shares_quantity: 100_000, current_price_usd: 30_000_00 })
+      .where(eq(accounts.id, rsu.id)).run();
+    db.insert(transactions).values({
+      account_id: acct.id, date: "2026-01-15", description: "Legacy", amount_fx: 5_000_000_000,
+      exchange_rate: 1, amount_usd: 5_000_000_000, type: "credit",
+    }).run();
+    const listed = await request(app).get("/api/accounts");
+    expect(listed.status).toBe(200);
+    expect(listed.body.find((a: { id: number }) => a.id === rsu.id).market_value).toBe(3_000_000_000);
+    // A new row in the same account still recomputes the legacy balance.
+    const res = await request(app).post("/api/transactions").send({
+      account_id: acct.id, date: "2026-01-16", amount_fx: 1, exchange_rate: 1, type: "credit",
+    });
+    expect(res.status).toBe(201);
+    expect((await request(app).get("/api/accounts")).body.find((a: { id: number }) => a.id === acct.id).balance)
+      .toBe(50_000_001);
   });
 
   it("round-trips the maximum supported value as exact cents through the API", async () => {
     const app = await makeApp();
     const acct = await makeAccount(app);
     await request(app).post("/api/transactions").send({
-      account_id: acct.id, date: "2026-01-15", amount_fx: MAX_AMOUNT, exchange_rate: 1, type: "debit",
+      account_id: acct.id, date: "2026-01-15", amount_fx: MAX_STORABLE, exchange_rate: 1, type: "debit",
     });
     const rows = (await request(app).get("/api/transactions")).body.rows;
     expect(rows).toHaveLength(1);
@@ -140,7 +197,7 @@ describe("derived money values stay inside the storable cents range", () => {
     const acct = await makeAccount(app);
     // The largest values the API now accepts must survive export and import.
     await request(app).post("/api/transactions").send({
-      account_id: acct.id, date: "2026-01-15", amount_fx: MAX_AMOUNT, exchange_rate: 1, type: "debit",
+      account_id: acct.id, date: "2026-01-15", amount_fx: MAX_STORABLE, exchange_rate: 1, type: "debit",
     });
     const archive = (await request(app).get("/api/data/export")).body;
 

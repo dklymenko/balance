@@ -28,6 +28,30 @@ export function deriveMarketValueCents(shares: number, priceCents: number): numb
   return assertStorableCents(Math.round(shares * priceCents), "RSU market value");
 }
 
+// MAX_CENTS is the per-value limit Balance Cloud can store (PostgreSQL int).
+// Every value a request writes, and everything that syncs, must fit it. Ledger
+// aggregates are different: account balances and the RSU market value shown on
+// read are derived on each side and never sync, and a Standalone ledger
+// written while the limit was 1e14 (before Desktop adopted the Cloud limit)
+// may already hold aggregates above MAX_CENTS. They keep that older
+// exact-integer bound so existing ledgers stay readable and writable.
+export const LEDGER_AGGREGATE_MAX_CENTS = 100_000_000_000_000;
+
+export function assertLedgerAggregateCents(value: number, field: string): number {
+  if (!Number.isSafeInteger(value) || Math.abs(value) > LEDGER_AGGREGATE_MAX_CENTS) {
+    throw Object.assign(
+      new Error(`${field} is outside the supported money range`),
+      { status: 400 },
+    );
+  }
+  return value;
+}
+
+// Display-only valuation of an RSU account already on disk.
+export function storedMarketValueCents(shares: number, priceCents: number): number {
+  return assertLedgerAggregateCents(Math.round(shares * priceCents), "RSU market value");
+}
+
 // Budget-app CSV exports may use either comma or period decimal separators.
 // Reject partial or ambiguous garbage instead of silently turning it into zero.
 export function parseBudgetAppAmount(raw: string): number | null {
