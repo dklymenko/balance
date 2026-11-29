@@ -280,3 +280,37 @@ describe("TransactionForm -- save failures", () => {
     expect(screen.getByLabelText(/amount/i)).toHaveValue("25");
   });
 });
+
+describe("TransactionForm — field order", () => {
+  it("puts Amount first, then Type, then Account, then the rest (add and edit)", () => {
+    const check = () => {
+      const amount = screen.getByLabelText(/^amount/i);
+      const type = screen.getByRole("combobox", { name: "Type" });
+      const account = screen.getByRole("combobox", { name: "Account" });
+      const category = screen.getByRole("combobox", { name: "Category" });
+      expectBefore(amount, type);
+      expectBefore(type, account);
+      expectBefore(account, category);
+      expectBefore(category, screen.getByLabelText("Description"));
+      expectBefore(category, screen.getByLabelText("Date"));
+    };
+    const { unmount } = render(
+      <TransactionForm open onClose={() => {}} onSave={vi.fn()} accounts={ACCOUNTS} categories={[]} allTags={[]} defaultAccountId={1} />,
+    );
+    check();
+    unmount();
+    renderForm({ initial: { id: 3, account_id: 1, category_id: null, date: "2026-01-01", description: "x", amount_fx: 5, exchange_rate: 1, type: "debit" } });
+    check();
+  });
+
+  it("shows From and To accounts right after Type for a transfer", () => {
+    renderForm({ initial: { id: 4, account_id: 1, to_account_id: 2, transfer_group_id: "t", category_id: null, date: "2026-01-01", description: "", amount_fx: 5, exchange_rate: 1, type: "transfer" } });
+    const type = screen.getByRole("combobox", { name: "Type" });
+    const from = screen.getByRole("combobox", { name: "From Account" });
+    const to = screen.getByRole("combobox", { name: "To Account" });
+    expectBefore(screen.getByLabelText(/^amount/i), type);
+    expectBefore(type, from);
+    expectBefore(from, to);
+    expectBefore(to, screen.getByLabelText("Description"));
+  });
+});
