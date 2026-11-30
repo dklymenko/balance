@@ -28,6 +28,7 @@ import AmazonImportBanner from "@/components/AmazonImportMatch";
 import { parseFormatACsv, parseFormatBCsv } from "@/lib/csvParsers";
 import { dedupeRows, findPotentialDupes } from "@/lib/dedupe";
 import AccountFilter from "@/components/AccountFilter";
+import RowActionsMenu from "@/components/RowActionsMenu";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import TransactionFilterPanel from "@/components/TransactionFilterPanel";
 import { type TxType } from "@/lib/txType";
@@ -185,7 +186,7 @@ function SuggestionChips({ tx, suggestions, categories, onPick, disabled, compac
           aria-label={`Set category ${c.name} on ${tx.description || "transaction"}`}
           className={cn(
             "rounded-full border border-dashed border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30",
-            compact ? "max-w-[7.5rem] truncate whitespace-nowrap px-1.5 text-[10px] leading-4" : "px-2 py-0.5 text-[11px]",
+            compact ? "max-w-[6.5rem] truncate whitespace-nowrap px-1.5 text-[10px] leading-4" : "px-2 py-0.5 text-[11px]",
           )}>
           {c.name}
         </button>
@@ -1093,8 +1094,8 @@ export default function Transactions() {
             </PopoverContent>
           </Popover>
 
-          {/* Accounts drawer trigger -- only below lg, where the persistent rail is hidden. */}
-          <Button variant="outline" size="sm" className="shrink-0 px-2 lg:hidden"
+          {/* Accounts drawer trigger -- only below xl (1280px), where the persistent rail is hidden. */}
+          <Button variant="outline" size="sm" className="shrink-0 px-2 xl:hidden"
             onClick={() => setAccountsDrawerOpen(true)} aria-label="Accounts">
             <Wallet className="w-4 h-4" />
           </Button>
@@ -1147,7 +1148,7 @@ export default function Transactions() {
           </div>
         )}
 
-        <div className="lg:flex lg:gap-5 lg:items-start">
+        <div className="xl:flex xl:gap-5 xl:items-start">
           <div className="flex-1 min-w-0">
             {transactionError && txList.length === 0 ? null : loadingTx && txList.length === 0 ? (
               <div className="rounded-lg border divide-y">
@@ -1180,16 +1181,16 @@ export default function Transactions() {
                 {/* Table view (>= 768px) */}
                 {!isCompact && (
                 <div className="rounded-lg border overflow-x-auto">
-                  <Table>
+                  <Table className="[&_td]:px-2.5 [&_th]:px-2.5">
                     <TableHeader>
                       <TableRow>
                         <TableHead className="whitespace-nowrap">{t("tx.col.date")}</TableHead>
                         <TableHead className="text-right whitespace-nowrap">{t("tx.col.amount")}</TableHead>
-                        <TableHead>{t("tx.col.category")}</TableHead>
+                        <TableHead className="w-[45%]">{t("tx.col.category")}</TableHead>
                         <TableHead className="whitespace-nowrap">{t("tx.col.account")}</TableHead>
                         <TableHead>{t("tx.col.labels")}</TableHead>
                         <TableHead className="whitespace-nowrap">{t("tx.col.type")}</TableHead>
-                        <TableHead className="w-16" />
+                        <TableHead className="w-px" />
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -1210,27 +1211,23 @@ export default function Transactions() {
                                   <div className="line-clamp-1 break-words text-xs text-muted-foreground" title={from.description}>{from.description}</div>
                                 )}
                               </TableCell>
-                              <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
-                                {from.account_name} → {to.account_name}
+                              <TableCell className="text-sm text-muted-foreground">
+                                <div className="max-w-[10rem] break-words">{from.account_name} → {to.account_name}</div>
                               </TableCell>
                               <TableCell />
                               <TableCell>
                                 <Badge variant="outline" className="text-xs">{t("txType.transfer")}</Badge>
                               </TableCell>
-                              <TableCell>
-                                <div className="flex items-center gap-0.5 opacity-70 transition-opacity group-hover:opacity-100">
-                                  {from.transfer_group_id && (
-                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground" title="Convert back to expense/income"
-                                      aria-label="Convert transfer back to expense/income" onClick={() => convertBack(from.id)}>
-                                      <Undo2 className="w-3.5 h-3.5" />
-                                    </Button>
-                                  )}
+                              <TableCell className="w-px">
+                                <div className="flex items-center justify-end gap-0.5">
                                   <Button aria-label="Edit transfer" variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditTransfer(from, to)}>
                                     <Pencil className="w-3.5 h-3.5" />
                                   </Button>
-                                  <Button aria-label="Delete transfer" variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-destructive" onClick={() => handleDelete([from.id])}>
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </Button>
+                                  <RowActionsMenu label={`More actions for ${from.description || "transfer"}`} actions={[
+                                    ...(from.transfer_group_id ? [{ label: "Convert back to expense/income", ariaLabel: "Convert transfer back to expense/income",
+                                      icon: <Undo2 />, onSelect: () => void convertBack(from.id) }] : []),
+                                    { label: "Delete", ariaLabel: "Delete transfer", icon: <Trash2 />, destructive: true, onSelect: () => handleDelete([from.id]) },
+                                  ]} />
                                 </div>
                               </TableCell>
                             </TableRow>
@@ -1261,9 +1258,9 @@ export default function Transactions() {
                                   ? catText
                                   : <span className="text-muted-foreground">{t("tx.uncategorized")}</span>}
                               </div>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
                                 {tx.description && (
-                                  <span className="text-xs text-muted-foreground line-clamp-1" title={tx.description}>{tx.description}</span>
+                                  <span className="min-w-0 max-w-full text-xs text-muted-foreground line-clamp-1 break-all" title={tx.description}>{tx.description}</span>
                                 )}
                                 <SplitBadge tx={tx} />
                                 <ImportBadges tx={tx} t={t} duplicate={false} />
@@ -1280,8 +1277,9 @@ export default function Transactions() {
                                 )}
                               </div>
                             </TableCell>
-                            <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
-                              {accountLabel(tx)}
+                            <TableCell className="text-sm text-muted-foreground">
+                              {/* A block with a max width: a table cell ignores max-width. */}
+                              <div className="max-w-[10rem] truncate" title={accountLabel(tx) ?? undefined}>{accountLabel(tx)}</div>
                             </TableCell>
                             <TableCell className="w-[180px] max-w-[180px]">
                               <TagPicker
@@ -1297,63 +1295,39 @@ export default function Transactions() {
                                 {t(`txType.${tx.type}`)}
                               </Badge>
                             </TableCell>
-                            <TableCell>
-                              <div className="flex items-center gap-0.5">
-                                <ApproveButton tx={tx} t={t} onApprove={handleApprove} disabled={reviewBusy} />
-                                {/* Exclude-from-reports toggle -- advanced power users only. */}
-                                {advanced && (
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className={cn("h-7 w-7", tx.exclude_from_reports
-                                    ? "text-amber-600 hover:text-amber-700"
-                                    : "text-muted-foreground opacity-0 group-hover:opacity-100")}
-                                  title={tx.exclude_from_reports ? "Excluded from reports -- click to include" : "Exclude from reports"}
-                                  aria-label={tx.exclude_from_reports ? "Include transaction in reports" : "Exclude transaction from reports"}
-                                  onClick={() => handleToggleExclude(tx)}
-                                >
-                                  <EyeOff className="w-3.5 h-3.5" />
+                            <TableCell className="w-px">
+                              {/* At most Edit plus [Approve | ⋯]: everything else is in the ⋯ menu,
+                                  so the row never forces the table to scroll sideways. */}
+                              <div className="flex items-center justify-end gap-0.5">
+                                <Button aria-label="Edit transaction" variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit(tx)}>
+                                  <Pencil className="w-3.5 h-3.5" />
                                 </Button>
-                                )}
-                                <div className="flex items-center gap-0.5 opacity-70 transition-opacity group-hover:opacity-100">
-                                  {tx.type !== "transfer" && !isSplitTx(tx) && !tx.pending && (
-                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground"
-                                      title="Convert to transfer…"
-                                      aria-label={`Convert ${tx.description || "transaction"} to a transfer`}
-                                      onClick={() => openConvert(tx)}>
-                                      <ArrowLeftRight className="w-3.5 h-3.5" />
-                                    </Button>
-                                  )}
-                                  {tx.type === "transfer" && tx.transfer_group_id && (
-                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground"
-                                      title="Convert back to expense/income"
-                                      aria-label={`Convert ${tx.description || "transfer"} back to expense/income`}
-                                      onClick={() => convertBack(tx.id)}>
-                                      <Undo2 className="w-3.5 h-3.5" />
-                                    </Button>
-                                  )}
-                                  {tx.type !== "transfer" && (
-                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground"
-                                      title={isSplitTx(tx) ? "Edit split" : "Split"}
-                                      aria-label={`${isSplitTx(tx) ? "Edit split of" : "Split"} ${tx.description || "transaction"}`}
-                                      onClick={() => setSplitTx(tx)}>
-                                      <Split className="w-3.5 h-3.5" />
-                                    </Button>
-                                  )}
-                                  {tx.type !== "transfer" && (
-                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground"
-                                      title="Always categorize like this"
-                                      aria-label={`Always categorize like this: ${tx.description || "transaction"}`}
-                                      onClick={() => startRuleFrom(tx.id)}>
-                                      <Wand2 className="w-3.5 h-3.5" />
-                                    </Button>
-                                  )}
-                                  <Button aria-label="Edit transaction" variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit(tx)}>
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </Button>
-                                  <Button aria-label="Delete transaction" variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-destructive" onClick={() => handleDelete([tx.id])}>
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </Button>
+                                <div className={cn("flex items-center", tx.needs_review && "rounded-md border")}>
+                                  <ApproveButton tx={tx} t={t} onApprove={handleApprove} disabled={reviewBusy} />
+                                  <RowActionsMenu label={`More actions for ${tx.description || "transaction"}`} actions={[
+                                    ...(tx.type !== "transfer" ? [
+                                      { label: "Always categorize like this", ariaLabel: `Always categorize like this: ${tx.description || "transaction"}`,
+                                        icon: <Wand2 />, onSelect: () => startRuleFrom(tx.id) },
+                                      { label: isSplitTx(tx) ? "Edit split" : "Split",
+                                        ariaLabel: `${isSplitTx(tx) ? "Edit split of" : "Split"} ${tx.description || "transaction"}`,
+                                        icon: <Split />, onSelect: () => setSplitTx(tx) },
+                                    ] : []),
+                                    ...(tx.type !== "transfer" && !isSplitTx(tx) && !tx.pending ? [
+                                      { label: "Convert to transfer…", ariaLabel: `Convert ${tx.description || "transaction"} to a transfer`,
+                                        icon: <ArrowLeftRight />, onSelect: () => openConvert(tx) },
+                                    ] : []),
+                                    ...(tx.type === "transfer" && tx.transfer_group_id ? [
+                                      { label: "Convert back to expense/income", ariaLabel: `Convert ${tx.description || "transfer"} back to expense/income`,
+                                        icon: <Undo2 />, onSelect: () => void convertBack(tx.id) },
+                                    ] : []),
+                                    // Exclude-from-reports toggle -- advanced power users only.
+                                    ...(advanced ? [
+                                      { label: tx.exclude_from_reports ? "Include in reports" : "Exclude from reports",
+                                        ariaLabel: tx.exclude_from_reports ? "Include transaction in reports" : "Exclude transaction from reports",
+                                        icon: <EyeOff />, onSelect: () => handleToggleExclude(tx) },
+                                    ] : []),
+                                    { label: "Delete", ariaLabel: "Delete transaction", icon: <Trash2 />, destructive: true, onSelect: () => handleDelete([tx.id]) },
+                                  ]} />
                                 </div>
                               </div>
                             </TableCell>
@@ -1470,7 +1444,7 @@ export default function Transactions() {
           </div>
 
           {/* Persistent accounts rail (>= 1280px) */}
-          <aside className="hidden lg:block w-52 shrink-0 rounded-lg border p-3">
+          <aside className="hidden xl:block w-52 shrink-0 rounded-lg border p-3">
             <AccountFilter
               accounts={accounts}
               selected={selectedAccountIds}
@@ -1552,7 +1526,7 @@ export default function Transactions() {
 
       {/* Accounts drawer (< 1280px): slides down from the top */}
       <Sheet open={accountsDrawerOpen} onOpenChange={setAccountsDrawerOpen}>
-        <SheetContent side="top" className="lg:hidden">
+        <SheetContent side="top" className="xl:hidden">
           <SheetTitle className="sr-only">Accounts</SheetTitle>
           <AccountFilter
             accounts={accounts}
