@@ -15,6 +15,7 @@ import { recomputeAccounts, recomputeAccountBalance } from "../lib/recompute.js"
 import { recordChange } from "../lib/ledgerHooks.js";
 import { parsePositiveId, sendError } from "../lib/validation.js";
 import { inCategories, isSplitTx } from "../lib/categorizedLines.js";
+import { splitSuggestionsFor } from "../lib/splitSuggestion.js";
 import {
   BANK_OWNED_MESSAGE, SPLIT_CATEGORY_MESSAGE, changesBankOwnedFields, httpError, parseSplitParts,
   splitPartsFor, validateSplit, writeSplitParts, type SplitPartInput,
@@ -516,7 +517,12 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         .where(whereClause);
 
       const withSplits = await attachSplits(await attachTags(rows.map(importView)));
-      const enriched = (await attachTransferParties(withSplits)).map(txToApi);
+      // Review rows (Unreviewed, or uncategorized and unsplit) of a usually
+      // split merchant carry the categories to split into, as on Cloud:
+      // split_suggestion: { category_ids } (null otherwise). Never applied.
+      const suggestions = await splitSuggestionsFor(db, withSplits);
+      const withSuggestions = withSplits.map((r) => ({ ...r, split_suggestion: suggestions.get(r.id) ?? null }));
+      const enriched = (await attachTransferParties(withSuggestions)).map(txToApi);
       res.json({ rows: enriched, total: Number(total) });
     } catch (err) {
       console.error(err);
@@ -955,6 +961,55 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
       res.json({ reviewed });
     } catch (err) {
       sendError(res, err, "Failed to mark transactions reviewed");
+    }
+  });
+
+  // POST /api/transactions/:id/keep-duplicate -> the row. "Keep both": the
+  // imported row is not a duplicate, so possible_duplicate_of is cleared.
+  // 400 when the row was not imported. The flag is Cloud's and a device
+  // never sends it, so on a Synced Desktop the clear stays on this device
+  // (Cloud's own Keep both is the web action); the upsert still syncs.
+  router.post("/:id/keep-duplicate", async (req, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (id === null) return res.status(400).json({ error: "id must be a positive integer" });
+      const row = await runTransaction(db, async (tx) => {
+        const [current] = await tx.select().from(transactions).where(eq(transactions.id, id));
+        if (!current) throw httpError(404, "Transaction not found");
+        if (current.external_id == null) throw httpError(400, "Only imported transactions can be marked as not a duplicate");
+        const [updated] = await tx.update(transactions)
+          .set({ possible_duplicate_of: null, updated_at: new Date().toISOString() })
+          .where(eq(transactions.id, id))
+          .returning();
+        recordChange({ entity: "transaction", entityUuid: updated.uuid, op: "upsert" });
+        return updated;
+      });
+      res.json(await txView(row));
+    } catch (err) {
+      sendError(res, err, "Failed to keep transaction");
+    }
+  });
+
+  // POST /api/transactions/:id/discard-import -> 204. "Discard import":
+  // deletes one imported row (never the row it resembles). 400 when the row
+  // was not imported. On a Synced Desktop the delete syncs and Cloud
+  // records the discard, so its next bank pull doesn't bring it back.
+  router.post("/:id/discard-import", async (req, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (id === null) return res.status(400).json({ error: "id must be a positive integer" });
+      await runTransaction(db, async (tx) => {
+        const [current] = await tx.select().from(transactions).where(eq(transactions.id, id));
+        if (!current) throw httpError(404, "Transaction not found");
+        if (current.external_id == null) throw httpError(400, "Only imported transactions can be discarded");
+        if (current.type === "transfer") throw httpError(400, "Delete the transfer instead");
+        await tx.delete(transactions).where(eq(transactions.id, id));
+        recomputeAccountBalance(tx, current.account_id);
+        recordChange({ entity: "transaction", entityUuid: current.uuid, op: "delete" });
+      });
+      res.status(204).send();
+    } catch (err) {
+      sendError(res, err, "Failed to discard transaction");
     }
   });
 

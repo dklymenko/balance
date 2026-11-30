@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import { Check, ChevronsUpDown } from "lucide-react";
+import { Check, ChevronsUpDown, Split } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -34,6 +34,8 @@ import { hasOperator, parseAmountInput } from "@/lib/calc";
 import { getRecentCategoryIds, pushRecentCategory } from "@/lib/recentCategories";
 import { categoryColor } from "@/lib/categoryColors";
 import { rankCategoryMatches } from "@/lib/categorySearch";
+import SplitDialog, { type SplitTarget } from "@/components/SplitDialog";
+import { toCents, type SplitPart, type SplitPartInput } from "@/lib/splits";
 
 export interface Tag {
   id: number;
@@ -91,6 +93,9 @@ export interface TransactionPayload {
   type: "debit" | "credit" | "transfer";
   to_account_id?: number;
   exclude_from_reports?: boolean;
+  // Split Transactions: the parts to save (omitted = leave the split as it
+  // is, [] = remove it so category_id applies).
+  splits?: SplitPartInput[];
 }
 
 export interface InitialTransaction {
@@ -106,6 +111,14 @@ export interface InitialTransaction {
   transfer_group_id?: string;
   exclude_from_reports?: boolean;
   tag_ids?: number[];
+  // Bank-imported: amount, date, type and account come from the bank feed
+  // and can't be edited (the server refuses it); the rest stays editable.
+  imported?: boolean;
+  account_name?: string | null;
+  // Split Transactions: the parts ([] or absent = not split), and a usually
+  // split merchant's categories to start a split with.
+  splits?: SplitPart[];
+  split_suggestion?: number[] | null;
 }
 
 interface Props {
@@ -132,15 +145,16 @@ function localDateStr(days = 0): string {
   return new Date(tzMs).toISOString().slice(0, 10);
 }
 
-function AccountSelect({ value, onChange, accounts, placeholder, ariaLabel }: {
+function AccountSelect({ value, onChange, accounts, placeholder, ariaLabel, disabled }: {
   value: string;
   onChange: (v: string) => void;
   accounts: Account[];
   placeholder: string;
   ariaLabel: string;
+  disabled?: boolean;
 }) {
   return (
-    <Select value={value} onValueChange={onChange}>
+    <Select value={value} onValueChange={onChange} disabled={disabled}>
       <SelectTrigger aria-label={ariaLabel}>
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
@@ -159,6 +173,7 @@ export default function TransactionForm({
   open, onClose, onSave, accounts, categories, allTags, onCreateTag, defaultAccountId, initial, title, defaultType,
 }: Props) {
   const isEditing = !!initial;
+  const bankOwned = !!initial?.imported;
 
   const [accountId, setAccountId] = useState("");
   const [toAccountId, setToAccountId] = useState("");
@@ -174,6 +189,9 @@ export default function TransactionForm({
   const [tagIds, setTagIds] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // The split as edited here (null = one category); saved with the form.
+  const [splits, setSplits] = useState<SplitPart[] | null>(null);
+  const [splitOpen, setSplitOpen] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -203,6 +221,8 @@ export default function TransactionForm({
       setCategoryOpen(false);
       setCategorySearch("");
       setSaveError(null);
+      setSplits(initial?.splits?.length ? initial.splits : null);
+      setSplitOpen(false);
     }
   }, [open, initial, defaultAccountId, accounts, defaultType]);
 
@@ -273,6 +293,35 @@ export default function TransactionForm({
     : null;
   const amountValid = amountValue !== null && amountValue > 0;
 
+  const isSplit = !isTransfer && !!splits?.length;
+  const splitCents = splits?.reduce((sum, p) => sum + toCents(p.amount), 0) ?? 0;
+  const splitTarget = useMemo<SplitTarget | null>(() => (initial ? {
+    date, description, type, account_name: selectedAccount?.name ?? initial.account_name ?? null,
+    amount_fx: amountValid ? (amountValue as number) : initial.amount_fx,
+    currency: selectedAccount?.base_currency ?? "USD",
+    category_id: categoryId, splits: splits ?? undefined,
+  } : null), [splitOpen]); // eslint-disable-line react-hooks/exhaustive-deps -- a snapshot per opening
+
+  function applySplit(parts: SplitPartInput[]) {
+    const rate = Number(exchangeRate) || 1;
+    setSplits(parts.map((p) => ({
+      category_id: p.category_id, amount: p.amount, amount_usd: Math.round(p.amount * rate * 100) / 100,
+      category_name: categories.find((c) => c.id === p.category_id)?.name ?? null,
+    })));
+    setCategoryId(null);
+    setSaveError(null);
+    setSplitOpen(false);
+    return Promise.resolve();
+  }
+
+  function applyUnsplit(id: number | null) {
+    setSplits(null);
+    if (id != null) setCategoryId(id);
+    setSaveError(null);
+    setSplitOpen(false);
+    return Promise.resolve();
+  }
+
   const canSubmit = !!accountId && amountValid && (
     !isTransfer || (!!toAccountId && toAccountId !== accountId)
   );
@@ -280,11 +329,22 @@ export default function TransactionForm({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!canSubmit) return;
+    // A split row's parts must add up to its amount: a new amount needs
+    // new parts, so open the split to share it out again.
+    if (isSplit && splitCents !== toCents(amountValue ?? 0)) {
+      setSaveError("The amount changed: edit the split so the parts add up to the new amount.");
+      setSplitOpen(true);
+      return;
+    }
     setSaveError(null);
     setSaving(true);
     const amountFx = amountValue ?? 0;
     const rate = isTransfer ? (selectedAccount?.exchange_rate ?? 1) : Number(exchangeRate);
-    const finalCategoryId = isTransfer ? null : categoryId;
+    const finalCategoryId = isTransfer || isSplit ? null : categoryId;
+    // Send the split only when this row has (or had) one.
+    const splitField = isSplit
+      ? { splits: splits!.map((p) => ({ category_id: p.category_id as number, amount: p.amount })) }
+      : initial?.splits?.length ? { splits: [] } : {};
     try {
       await onSave({
         account_id: Number(accountId),
@@ -297,6 +357,7 @@ export default function TransactionForm({
         type,
         to_account_id: isTransfer ? Number(toAccountId) : undefined,
         exclude_from_reports: isTransfer ? false : excludeFromReports,
+        ...splitField,
       }, tagIds);
       if (finalCategoryId) pushRecentCategory(finalCategoryId);
     } catch (error) {
@@ -315,10 +376,11 @@ export default function TransactionForm({
 
     // Keyboard save is deliberately stricter than the button: it only fires for
     // categorized income/expense entries. Transfers have no category field.
-    if (!canSubmit || categoryId === null || isTransfer) e.preventDefault();
+    if (!canSubmit || (categoryId === null && !isSplit) || isTransfer) e.preventDefault();
   }
 
   return (
+    <>
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="sm:max-w-md max-h-[92vh] overflow-y-auto">
         <DialogHeader>
@@ -343,8 +405,9 @@ export default function TransactionForm({
                 autoComplete="off"
                 required
                 aria-invalid={currencyError || amountFormatError ? true : undefined}
-                aria-describedby={currencyError ? "amount-currency-error" : amountFormatError ? "amount-format-error" : undefined}
+                aria-describedby={currencyError ? "amount-currency-error" : amountFormatError ? "amount-format-error" : bankOwned ? "bank-owned-hint" : undefined}
                 className="h-12 flex-1 text-2xl font-semibold tabular-nums"
+                disabled={bankOwned}
               />
               {hasOperator(amount) && amountValue !== null && (
                 <span className="shrink-0 text-right text-2xl font-semibold text-muted-foreground tabular-nums">
@@ -352,6 +415,11 @@ export default function TransactionForm({
                 </span>
               )}
             </div>
+            {bankOwned && (
+              <p id="bank-owned-hint" className="text-xs text-muted-foreground">
+                Imported from your bank: amount, date, type and account can't be changed.
+              </p>
+            )}
             {currencyError && (
               <p id="amount-currency-error" role="alert" className="text-sm text-destructive">
                 {currencyError}
@@ -379,7 +447,7 @@ export default function TransactionForm({
 
           <div className="space-y-1.5">
             <Label>Type</Label>
-            <Select value={type} onValueChange={(v) => setType(v as TransactionType)} disabled={initial?.type === "transfer"}>
+            <Select value={type} onValueChange={(v) => setType(v as TransactionType)} disabled={initial?.type === "transfer" || bankOwned || isSplit}>
               <SelectTrigger aria-label="Type"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="debit">{txTypeLabel("debit")}</SelectItem>
@@ -399,6 +467,7 @@ export default function TransactionForm({
               accounts={accounts}
               placeholder="Select account"
               ariaLabel={isTransfer ? "From Account" : "Account"}
+              disabled={bankOwned}
             />
           </div>
 
@@ -416,9 +485,37 @@ export default function TransactionForm({
           )}
 
           {/* Category (required) sits above Description (optional). */}
-          {!isTransfer && (
+          {isSplit && (
             <div className="space-y-1.5">
-              <Label>Category</Label>
+              <div className="flex items-center justify-between">
+                <Label>Split · {splits!.length} categories</Label>
+                <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-sm text-primary hover:bg-transparent hover:underline"
+                  onClick={() => setSplitOpen(true)}>
+                  Edit split
+                </Button>
+              </div>
+              <ul className="divide-y rounded-md border text-sm" aria-label="Split parts">
+                {splits!.map((p, i) => (
+                  <li key={i} className="flex items-center justify-between gap-3 px-3 py-1.5">
+                    <span className="truncate">{p.category_name ?? categories.find((c) => c.id === p.category_id)?.name ?? "Uncategorized"}</span>
+                    <span className="shrink-0 tabular-nums">{p.amount.toFixed(2)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {!isTransfer && !isSplit && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label>Category</Label>
+                {isEditing && initial?.type !== "transfer" && (
+                  <Button type="button" variant="ghost" size="sm" className="h-auto gap-1 px-0 text-sm text-primary hover:bg-transparent hover:underline"
+                    disabled={!amountValid} onClick={() => setSplitOpen(true)}>
+                    <Split className="h-3.5 w-3.5" /> {initial?.split_suggestion?.length ? "Usually split" : "Split"}
+                  </Button>
+                )}
+              </div>
               {/* Quick-pick chips: selected + recently used + top-level categories,
                   so a repeat purchase is one tap. Full search stays below. */}
               {chipCategories.length > 0 && (
@@ -558,6 +655,7 @@ export default function TransactionForm({
               <button
                 type="button"
                 onClick={() => setDate(localDateStr(0))}
+                disabled={bankOwned}
                 className={cn("h-9 shrink-0 rounded-md border px-2.5 text-xs transition-colors",
                   date === localDateStr(0) ? "border-primary text-primary" : "text-muted-foreground hover:text-foreground")}
               >
@@ -566,6 +664,7 @@ export default function TransactionForm({
               <button
                 type="button"
                 onClick={() => setDate(localDateStr(-1))}
+                disabled={bankOwned}
                 className={cn("h-9 shrink-0 rounded-md border px-2.5 text-xs transition-colors",
                   date === localDateStr(-1) ? "border-primary text-primary" : "text-muted-foreground hover:text-foreground")}
               >
@@ -577,6 +676,8 @@ export default function TransactionForm({
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
                 required
+                disabled={bankOwned}
+                aria-describedby={bankOwned ? "bank-owned-hint" : undefined}
                 className="min-w-0 flex-1"
               />
             </div>
@@ -598,5 +699,15 @@ export default function TransactionForm({
         </form>
       </DialogContent>
     </Dialog>
+    <SplitDialog
+      open={splitOpen}
+      onClose={() => setSplitOpen(false)}
+      tx={splitTarget}
+      categories={categories}
+      suggestion={splits ? null : initial?.split_suggestion}
+      onSave={applySplit}
+      onUnsplit={applyUnsplit}
+    />
+    </>
   );
 }
