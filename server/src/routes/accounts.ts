@@ -2,7 +2,7 @@ import { Router } from "express";
 import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { DrizzleDB } from "../db/types.js";
 import { runTransaction } from "../db/tx.js";
-import { accounts, accountAdjustments, categories, transactions } from "../db/schema.js";
+import { accounts, accountAdjustments, categories, transactions, transactionRules } from "../db/schema.js";
 import { assertStorableCents, deriveMarketValueCents, deriveUsdCents, fromCents, storedMarketValueCents, toCents } from "../lib/finance.js";
 import { recomputeAccountBalance } from "../lib/recompute.js";
 import { recordChange } from "../lib/ledgerHooks.js";
@@ -452,6 +452,10 @@ export function createAccountsRouter(db: DrizzleDB) {
       const id = parsePositiveId(req.params.id);
       if (id === null) return res.status(400).json({ error: "id must be a positive integer" });
       const deleted = await runTransaction(db, async (tx) => {
+        // A rule's account condition is SET NULL when the account goes,
+        // which would widen it to every account: switch such rules off.
+        await tx.update(transactionRules).set({ enabled: false, updated_at: new Date().toISOString() })
+          .where(eq(transactionRules.account_id, id));
         const rows = await tx.delete(accounts)
           .where(and(eq(accounts.id, id)))
           .returning({ id: accounts.id, uuid: accounts.uuid });

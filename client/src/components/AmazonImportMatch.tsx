@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import AmazonMatchList, { type AmazonMatchRow } from "@/components/AmazonMatchList";
 import { categoryMatchesType, type Category } from "@/components/TransactionForm";
 import { getDesktopBridge, scrapeWindowFor } from "@/lib/desktopBridge";
+import { suggestMany } from "@/lib/categorization";
 
 // Amazon order matching for charges that arrived from the bank (through
 // Balance Cloud sync) still carrying the raw card descriptor, e.g.
@@ -52,25 +53,6 @@ async function markTried(ids: number[]): Promise<void> {
   });
 }
 
-// Merchant-memory suggestion for each item summary; best-effort, null on any
-// failure. The endpoint returns one suggestion per description (no
-// alternatives), so the review step pre-selects it rather than offering chips.
-async function suggestCategoriesFor(descriptions: string[]): Promise<(number | null)[]> {
-  const none = descriptions.map(() => null);
-  if (descriptions.length === 0) return none;
-  try {
-    const res = await fetch("/api/transactions/suggest-categories", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ descriptions }),
-    });
-    if (!res.ok) return none;
-    const d = await res.json() as { suggestions?: (number | null)[] };
-    return Array.isArray(d?.suggestions) ? d.suggestions : none;
-  } catch {
-    return none;
-  }
-}
 
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -206,6 +188,7 @@ export function AmazonImportMatchDialog({ candidates, categories = [], onClose }
   const [scraped, setScraped] = useState(0);
   // Picked category per row id; null/absent = leave the current category.
   const [chosen, setChosen] = useState<Record<string, number | null>>({});
+  const [alternatives, setAlternatives] = useState<Record<string, number[]>>({});
   const started = useRef(false);
 
   useEffect(() => {
@@ -243,16 +226,26 @@ export function AmazonImportMatchDialog({ candidates, categories = [], onClose }
         });
         // Suggest from the new description (the item summary), not the raw
         // descriptor; only categories valid for the charge's type count.
+        // A confident prediction is pre-selected; otherwise its top guesses
+        // become chips under the picker.
         const toSuggest = preview.filter(r => r.summary);
-        const suggestions = await suggestCategoriesFor(toSuggest.map(r => r.summary));
-        const nextChosen: Record<string, number | null> = {};
-        toSuggest.forEach((r, i) => {
-          const id = suggestions[i];
+        const predictions = await suggestMany(toSuggest.map(r => ({
+          description: r.summary, amount_cents: Math.round(Math.abs(r.amount) * 100), type: r.type, date: r.date,
+        })));
+        const fits = (id: number | null, type: "debit" | "credit") => {
           const cat = categories.find(x => x.id === id);
-          if (!cat || !categoryMatchesType(cat, r.type)) return;
-          nextChosen[r.id] = cat.id;
+          return !!cat && categoryMatchesType(cat, type);
+        };
+        const nextChosen: Record<string, number | null> = {};
+        const nextAlternatives: Record<string, number[]> = {};
+        toSuggest.forEach((r, i) => {
+          const p = predictions[i];
+          if (!p) return;
+          if (p.category_id != null && fits(p.category_id, r.type)) nextChosen[r.id] = p.category_id;
+          else nextAlternatives[r.id] = p.alternatives.map(a => a.category_id).filter(id => fits(id, r.type)).slice(0, 3);
         });
         setChosen(nextChosen);
+        setAlternatives(nextAlternatives);
         setResults(preview);
         setSelected(new Set(preview.filter(r => r.summary).map(r => r.id)));
         setScraped(json.scraped_orders);
@@ -338,6 +331,7 @@ export function AmazonImportMatchDialog({ candidates, categories = [], onClose }
               categories,
               value: r => chosen[r.id] ?? null,
               onChange: (id, categoryId) => setChosen(prev => ({ ...prev, [id]: categoryId })),
+              suggestions: r => alternatives[r.id] ?? [],
             }}
           />
         )}

@@ -152,27 +152,34 @@ describe("POST /api/transactions/bulk", () => {
 });
 
 describe("POST /api/transactions/suggest-categories", () => {
-  it("suggests the category last used for the same merchant, ignoring descriptor noise", async () => {
+  it("suggests the category this ledger uses for the merchant, ignoring descriptor noise", async () => {
     const { app } = await makeApp();
     const acc = await createAccount(app, A);
     const dining = await createCategory(app, A, "Dining");
     const groceries = await createCategory(app, A, "Groceries");
 
+    // Merchant memory is confident from two consistent occurrences on.
     await as(app, A).post("/api/transactions/bulk").send({
       rows: [
         row(acc.id, { description: "STARBUCKS #0012 SEATTLE", category_id: dining.id }),
-        row(acc.id, { description: "FreshMart 44 Main St", category_id: groceries.id }),
+        row(acc.id, { description: "STARBUCKS #0040 SEATTLE", category_id: dining.id, date: "2025-06-08" }),
+        row(acc.id, { description: "FreshMart #44 Main St", category_id: groceries.id }),
+        row(acc.id, { description: "FRESHMART #12 MAIN ST", category_id: groceries.id, date: "2025-06-09" }),
+        row(acc.id, { description: "Corner Bakery", category_id: groceries.id }),
       ],
     });
 
     const res = await as(app, A).post("/api/transactions/suggest-categories").send({
-      descriptions: ["STARBUCKS #9931 SEATTLE", "freshmart 902 main st", "Unknown Merchant"],
+      descriptions: ["STARBUCKS #9931 SEATTLE", "freshmart #902 main st", "Unknown Merchant", "CORNER BAKERY"],
     });
     expect(res.status).toBe(200);
-    expect(res.body.suggestions).toEqual([dining.id, groceries.id, null]);
+    // Seen once: below the cut-off, so only a suggestion.
+    expect(res.body.suggestions).toEqual([dining.id, groceries.id, null, null]);
+    expect(res.body.predictions[0]).toMatchObject({ category_id: dining.id, source: "merchant", confidence: 1 });
+    expect(res.body.predictions[3]).toMatchObject({ category_id: null, source: null, alternatives: [{ category_id: groceries.id }] });
   });
 
-  it("prefers the most recent categorization when a merchant was re-categorized", async () => {
+  it("ranks the most recent categorization first when a merchant was re-categorized", async () => {
     const { app } = await makeApp();
     const acc = await createAccount(app, A);
     const dining = await createCategory(app, A, "Dining");
@@ -182,13 +189,15 @@ describe("POST /api/transactions/suggest-categories", () => {
       rows: [row(acc.id, { description: "Corner Cafe", category_id: dining.id, date: "2025-01-01" })],
     });
     await as(app, A).post("/api/transactions/bulk").send({
-      rows: [row(acc.id, { description: "CORNER CAFE 22", category_id: coffee.id, date: "2025-02-01" })],
+      rows: [row(acc.id, { description: "CORNER CAFE #22", category_id: coffee.id, date: "2025-02-01" })],
     });
 
     const res = await as(app, A).post("/api/transactions/suggest-categories").send({
       descriptions: ["Corner Cafe #7"],
     });
-    expect(res.body.suggestions).toEqual([coffee.id]);
+    // Split history is not confident; recency puts the newer category first.
+    expect(res.body.suggestions).toEqual([null]);
+    expect(res.body.predictions[0].alternatives.map((a: { category_id: number }) => a.category_id)).toEqual([coffee.id, dining.id]);
   });
 
 

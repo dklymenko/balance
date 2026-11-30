@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
+import { suggestOne, type Alternative } from "@/lib/categorization";
 import { Check, ChevronsUpDown, Split } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -134,6 +135,12 @@ interface Props {
   title?: string;
   // Preselect the type for a NEW transaction (e.g. from the FAB speed dial).
   defaultType?: "debit" | "credit" | "transfer";
+  // Editing an expense/income: "Convert to transfer…"; editing a transfer:
+  // "Convert back to expense/income".
+  onConvertToTransfer?: () => void;
+  onConvertFromTransfer?: () => void;
+  // Editing: "Always categorize like this" (start a rule from this row).
+  onMakeRule?: () => void;
 }
 
 // Local (device-time) YYYY-MM-DD, offset by `days`. Uses the browser's timezone
@@ -171,6 +178,7 @@ function AccountSelect({ value, onChange, accounts, placeholder, ariaLabel, disa
 
 export default function TransactionForm({
   open, onClose, onSave, accounts, categories, allTags, onCreateTag, defaultAccountId, initial, title, defaultType,
+  onConvertToTransfer, onConvertFromTransfer, onMakeRule,
 }: Props) {
   const isEditing = !!initial;
   const bankOwned = !!initial?.imported;
@@ -192,6 +200,11 @@ export default function TransactionForm({
   // The split as edited here (null = one category); saved with the form.
   const [splits, setSplits] = useState<SplitPart[] | null>(null);
   const [splitOpen, setSplitOpen] = useState(false);
+  // Automatic categorization: a category the person picked is never replaced;
+  // one the engine filled in (autoCategoryId) may be, by a newer suggestion.
+  const [categoryTouched, setCategoryTouched] = useState(false);
+  const [autoCategoryId, setAutoCategoryId] = useState<number | null>(null);
+  const [suggested, setSuggested] = useState<Alternative[]>([]);
 
   useEffect(() => {
     if (open) {
@@ -223,6 +236,9 @@ export default function TransactionForm({
       setSaveError(null);
       setSplits(initial?.splits?.length ? initial.splits : null);
       setSplitOpen(false);
+      setCategoryTouched(initial?.category_id != null);
+      setAutoCategoryId(null);
+      setSuggested([]);
     }
   }, [open, initial, defaultAccountId, accounts, defaultType]);
 
@@ -321,6 +337,54 @@ export default function TransactionForm({
     setSplitOpen(false);
     return Promise.resolve();
   }
+
+  function pickCategory(id: number) {
+    setCategoryId(id);
+    setCategoryTouched(true);
+    setAutoCategoryId(null);
+    setSuggested([]);
+  }
+
+  // Once description, amount and type are in (debounced), ask this Mac's
+  // categorizer. Fill the category in only when it is confident and the
+  // person hasn't chosen one; otherwise offer its top guesses as chips.
+  const compatibleRef = useRef(compatibleCategoryIds);
+  const autoRef = useRef(autoCategoryId);
+  useEffect(() => {
+    compatibleRef.current = compatibleCategoryIds;
+    autoRef.current = autoCategoryId;
+  });
+  const suggestKey = open && !isTransfer && !isSplit && amountValid && description.trim().length >= 2
+    ? JSON.stringify([description.trim(), Math.round((amountValue ?? 0) * 100), type, accountId, date])
+    : null;
+  useEffect(() => {
+    if (!suggestKey || categoryTouched) { setSuggested([]); return; }
+    const [desc, cents, txType, account, day] = JSON.parse(suggestKey) as [string, number, "debit" | "credit", string, string];
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      void suggestOne({
+        description: desc, amount_cents: cents, type: txType, date: day,
+        ...(Number(account) > 0 ? { account_id: Number(account) } : {}),
+      }, ctrl.signal).then((p) => {
+        if (ctrl.signal.aborted || !p) return;
+        const ok = (id: number) => compatibleRef.current.has(id);
+        const auto = autoRef.current;
+        if (p.category_id != null && ok(p.category_id)) {
+          const id = p.category_id;
+          setCategoryId((prev) => (prev === null || prev === auto ? id : prev));
+          setAutoCategoryId(id);
+          setSuggested([]);
+        } else {
+          if (auto != null) {
+            setCategoryId((prev) => (prev === auto ? null : prev));
+            setAutoCategoryId(null);
+          }
+          setSuggested(p.alternatives.filter((a) => ok(a.category_id)).slice(0, 3));
+        }
+      });
+    }, 400);
+    return () => { clearTimeout(timer); ctrl.abort(); };
+  }, [suggestKey, categoryTouched]);
 
   const canSubmit = !!accountId && amountValid && (
     !isTransfer || (!!toAccountId && toAccountId !== accountId)
@@ -516,6 +580,24 @@ export default function TransactionForm({
                   </Button>
                 )}
               </div>
+              {categoryId === null && suggested.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5" aria-label="Suggested categories">
+                  <span className="text-xs text-muted-foreground">Suggested:</span>
+                  {suggested.map((a) => {
+                    const c = compatibleCategoryById.get(a.category_id);
+                    if (!c) return null;
+                    return (
+                      <button key={a.category_id} type="button" onClick={() => pickCategory(c.id)}
+                        className="rounded-full border border-dashed border-sky-300 px-2.5 py-0.5 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30">
+                        {c.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {autoCategoryId !== null && categoryId === autoCategoryId && (
+                <p className="text-xs text-muted-foreground">Filled in automatically. Pick another to change it.</p>
+              )}
               {/* Quick-pick chips: selected + recently used + top-level categories,
                   so a repeat purchase is one tap. Full search stays below. */}
               {chipCategories.length > 0 && (
@@ -526,7 +608,7 @@ export default function TransactionForm({
                       <button
                         key={c.id}
                         type="button"
-                        onClick={() => setCategoryId(c.id)}
+                        onClick={() => pickCategory(c.id)}
                         className={cn(
                           "flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm font-medium transition-colors",
                           active ? "border-primary bg-primary text-primary-foreground" : "border-border text-foreground hover:bg-secondary",
@@ -588,7 +670,7 @@ export default function TransactionForm({
                             <CommandItem
                               key={category.id}
                               value={`${category.id}`}
-                              onSelect={() => { setCategoryId(category.id); setCategoryOpen(false); }}
+                              onSelect={() => { pickCategory(category.id); setCategoryOpen(false); }}
                             >
                               <Check className={cn("mr-2 h-4 w-4", categoryId === category.id ? "opacity-100" : "opacity-0")} />
                               {label}
@@ -601,7 +683,7 @@ export default function TransactionForm({
                             {compatibleCategoryIds.has(parent.id) && (
                               <CommandItem
                                 value={parent.name}
-                                onSelect={() => { setCategoryId(parent.id); setCategoryOpen(false); }}
+                                onSelect={() => { pickCategory(parent.id); setCategoryOpen(false); }}
                               >
                                 <Check className={cn("mr-2 h-4 w-4", categoryId === parent.id ? "opacity-100" : "opacity-0")} />
                                 {parent.name}
@@ -611,7 +693,7 @@ export default function TransactionForm({
                               <CommandItem
                                 key={child.id}
                                 value={`${parent.name} ${child.name}`}
-                                onSelect={() => { setCategoryId(child.id); setCategoryOpen(false); }}
+                                onSelect={() => { pickCategory(child.id); setCategoryOpen(false); }}
                                 className="pl-8"
                               >
                                 <Check className={cn("mr-2 h-4 w-4", categoryId === child.id ? "opacity-100" : "opacity-0")} />
@@ -689,6 +771,25 @@ export default function TransactionForm({
               Transactions list when advanced features are enabled. */}
 
           {saveError && <p role="alert" className="text-sm text-destructive">{saveError}</p>}
+
+          {isEditing && onMakeRule && !isTransfer && initial?.type !== "transfer" && (
+            <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-sm text-primary hover:bg-transparent hover:underline"
+              onClick={onMakeRule}>
+              Always categorize like this
+            </Button>
+          )}
+          {isEditing && initial?.type !== "transfer" && onConvertToTransfer && (
+            <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-sm text-primary hover:bg-transparent hover:underline"
+              onClick={onConvertToTransfer}>
+              Convert to transfer…
+            </Button>
+          )}
+          {isEditing && initial?.type === "transfer" && onConvertFromTransfer && (
+            <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-sm text-primary hover:bg-transparent hover:underline"
+              onClick={onConvertFromTransfer}>
+              Convert back to expense/income
+            </Button>
+          )}
 
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>

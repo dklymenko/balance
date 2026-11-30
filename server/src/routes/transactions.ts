@@ -10,12 +10,15 @@ import { runTransaction } from "../db/tx.js";
 import { transactions, accounts, categories, transactionTags, tags, transactionSplits } from "../db/schema.js";
 import type { TransactionType } from "../db/schema.js";
 import { parseBudgetAppAmount, toCents, fromCents, assertStorableCents, deriveUsdCents } from "../lib/finance.js";
-import { suggestCategories } from "../lib/autoCategorize.js";
+import { categorizeWith, loadCategorizer, markCategorizationDirty, predictionView, type CategorizeInput } from "../lib/categorization.js";
 import { recomputeAccounts, recomputeAccountBalance } from "../lib/recompute.js";
 import { recordChange } from "../lib/ledgerHooks.js";
 import { parsePositiveId, sendError } from "../lib/validation.js";
 import { inCategories, isSplitTx } from "../lib/categorizedLines.js";
-import { splitSuggestionsFor } from "../lib/splitSuggestion.js";
+import { isReviewRow, splitSuggestionsFor } from "../lib/splitSuggestion.js";
+import {
+  convertFromTransfer, convertToTransfer, dismissTransferMatch, transferSuggestionsFor,
+} from "../lib/transfers.js";
 import {
   BANK_OWNED_MESSAGE, SPLIT_CATEGORY_MESSAGE, changesBankOwnedFields, httpError, parseSplitParts,
   splitPartsFor, validateSplit, writeSplitParts, type SplitPartInput,
@@ -164,8 +167,9 @@ function txToApi<T extends { amount_fx: number; amount_usd: number }>(row: T) {
 
 // Bank import on the API: external_id itself stays internal (as on Cloud);
 // clients see `imported`.
-function importView<T extends { external_id: string | null }>(row: T) {
-  const { external_id, ...rest } = row;
+// transfer_created_by_convert is bookkeeping for Convert back, also internal.
+function importView<T extends { external_id: string | null; transfer_created_by_convert?: boolean }>(row: T) {
+  const { external_id, transfer_created_by_convert: _byConvert, ...rest } = row;
   return { ...rest, imported: external_id != null };
 }
 
@@ -496,6 +500,9 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
           pending: transactions.pending,
           needs_review: transactions.needs_review,
           possible_duplicate_of: transactions.possible_duplicate_of,
+          // Who chose the category on this device (user|rule|merchant|model),
+          // null for a row as Cloud replicated it.
+          category_source: transactions.category_source,
           created_at: transactions.created_at,
         })
         .from(transactions)
@@ -521,7 +528,22 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
       // split merchant carry the categories to split into, as on Cloud:
       // split_suggestion: { category_ids } (null otherwise). Never applied.
       const suggestions = await splitSuggestionsFor(db, withSplits);
-      const withSuggestions = withSplits.map((r) => ({ ...r, split_suggestion: suggestions.get(r.id) ?? null }));
+      // Transfer Matching: review rows that look like one side of a transfer
+      // carry the other side as transfer_suggestion (null otherwise). Never
+      // applied: POST /:id/link-transfer links, /:id/dismiss-transfer dismisses.
+      const transferMatches = await transferSuggestionsFor(db, withSplits.filter(isReviewRow).slice(0, 1000));
+      const withSuggestions = withSplits.map((r) => {
+        const m = transferMatches.get(r.id);
+        return {
+          ...r,
+          split_suggestion: suggestions.get(r.id) ?? null,
+          transfer_suggestion: m ? {
+            counterpart_transaction_id: m.counterpart_transaction_id, counterpart_account_id: m.counterpart_account_id,
+            counterpart_account_name: m.counterpart_account_name, date: m.date, amount: fromCents(m.amount_fx),
+            description: m.description,
+          } : null,
+        };
+      });
       const enriched = (await attachTransferParties(withSuggestions)).map(txToApi);
       res.json({ rows: enriched, total: Number(total) });
     } catch (err) {
@@ -530,20 +552,59 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
     }
   });
 
-  // POST /api/transactions/suggest-categories { descriptions: string[] }
-  // → { suggestions: (number|null)[] }, one per input. Merchant-memory
-  // auto-categorization from the user's own ledger, used by the CSV import
-  // flow to prefill categories before the user reviews the rows.
+  // POST /api/transactions/suggest-categories, as on Cloud: either
+  //   { descriptions: string[] }                                  (description only)
+  //   { rows: [{ description, amount_cents, type, date? }], account_id? }
+  // (up to 1000; amount_cents positive, type debit|credit) →
+  //   { suggestions: (number|null)[],
+  //     predictions: [{ category_id, source, confidence, rule_id, alternatives: [{ category_id, p }] }] }
+  // one per input. suggestions[i] === predictions[i].category_id: the local
+  // categorizer's category, only when confident. Used by the CSV import,
+  // the Amazon review step and the review chips; never applied by itself.
   router.post("/suggest-categories", async (req, res) => {
     try {
-      const { descriptions } = req.body as { descriptions?: unknown };
-      if (
-        !Array.isArray(descriptions) || descriptions.length === 0 ||
-        descriptions.length > 1000 || !descriptions.every((d) => typeof d === "string")
-      ) {
-        return res.status(400).json({ error: "descriptions must be an array of up to 1000 strings" });
+      const { descriptions, rows, account_id } = req.body as { descriptions?: unknown; rows?: unknown; account_id?: unknown };
+      let inputs: CategorizeInput[];
+      if (rows !== undefined) {
+        if (!Array.isArray(rows) || rows.length === 0 || rows.length > 1000) {
+          return res.status(400).json({ error: "rows must be an array of 1-1000 entries" });
+        }
+        if (account_id != null && (!Number.isInteger(account_id) || !(await ownsAccount(account_id as number)))) {
+          return res.status(400).json({ error: "account_id does not exist" });
+        }
+        inputs = [];
+        for (const [i, r] of (rows as Record<string, unknown>[]).entries()) {
+          if (!r || typeof r !== "object" || typeof r.description !== "string" || r.description.length > 1000) {
+            return res.status(400).json({ error: `row ${i}: description must be a string of at most 1000 characters` });
+          }
+          if (r.type !== "debit" && r.type !== "credit") return res.status(400).json({ error: `row ${i}: type must be debit or credit` });
+          const cents = r.amount_cents ?? 0;
+          if (typeof cents !== "number" || !Number.isInteger(cents) || Math.abs(cents) > 2_147_483_647) {
+            return res.status(400).json({ error: `row ${i}: amount_cents must be integer cents` });
+          }
+          if (r.date !== undefined && !isValidDate(r.date)) return res.status(400).json({ error: `row ${i}: date must be YYYY-MM-DD` });
+          const abs = Math.abs(cents);
+          inputs.push({
+            description: r.description,
+            amountCents: r.type === "debit" ? -abs : abs,
+            accountId: (account_id as number | null | undefined) ?? null,
+            date: r.date as string | undefined,
+          });
+        }
+      } else {
+        if (
+          !Array.isArray(descriptions) || descriptions.length === 0 ||
+          descriptions.length > 1000 || !descriptions.every((d) => typeof d === "string")
+        ) {
+          return res.status(400).json({ error: "descriptions must be an array of up to 1000 strings" });
+        }
+        // No direction: amount/direction rules cannot match, and every
+        // category is allowed (the bulk route still enforces the income rule).
+        inputs = descriptions.map((description) => ({ description, amountCents: 0, accountId: null }));
       }
-      res.json({ suggestions: await suggestCategories(db, descriptions) });
+      const c = await loadCategorizer(db);
+      const predictions = inputs.map((input) => predictionView(categorizeWith(c, input)));
+      res.json({ suggestions: predictions.map((p) => p.category_id), predictions });
     } catch (err) {
       console.error(err);
       res.status(500).json({ error: "Failed to suggest categories" });
@@ -627,6 +688,8 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         return {
           account_id: r.account_id,
           category_id: r.category_id ?? null,
+          // The person picked (or kept) each category in the import review.
+          category_source: r.category_id != null ? "user" as const : null,
           date: r.date,
           description: r.description ?? "",
           amount_fx: amountFx,
@@ -646,6 +709,7 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         // One canonical recompute per touched account, then the sync hook.
         recomputeAccounts(tx, inserted.map((r) => r.account_id));
         for (const row of inserted) recordChange({ entity: "transaction", entityUuid: row.uuid, op: "upsert" });
+        markCategorizationDirty(tx, inserted.filter((r) => r.category_id != null).length);
         return inserted;
       });
 
@@ -862,11 +926,22 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         if (existing.length !== 2 || !existing.some((row) => row.transfer_direction === "out") || !existing.some((row) => row.transfer_direction === "in")) {
           throw Object.assign(new Error("Linked transfer is incomplete and cannot be edited safely"), { status: 409 });
         }
-        // Imported legs keep their bank-owned amount, date and accounts.
-        if (existing.some((row) => row.external_id != null)) throw httpError(400, BANK_OWNED_MESSAGE, "bank_owned");
         const out = existing.find((row) => row.transfer_direction === "out")!;
         const incoming = existing.find((row) => row.transfer_direction === "in")!;
         const updatedAt = new Date().toISOString();
+        // A transfer with an imported leg (Convert to transfer): the bank owns
+        // accounts, amounts and dates, so only the description can change.
+        if (existing.some((row) => row.external_id != null)) {
+          if (from_account_id !== out.account_id || to_account_id !== incoming.account_id ||
+            toCents(amount_fx) !== out.amount_fx || date !== out.date) {
+            throw httpError(400, BANK_OWNED_MESSAGE, "bank_owned");
+          }
+          if (description === out.description) return [out, incoming];
+          const legs = await tx.update(transactions).set({ description, updated_at: updatedAt })
+            .where(eq(transactions.transfer_group_id, groupId)).returning();
+          for (const leg of legs) recordChange({ entity: "transaction", entityUuid: leg.uuid, op: "upsert" });
+          return [legs.find((l) => l.transfer_direction === "out")!, legs.find((l) => l.transfer_direction === "in")!];
+        }
         const [updatedOut] = await tx.update(transactions).set({
           account_id: from_account_id, category_id: null, date, description,
           amount_fx: amount.outFx, exchange_rate: fromAccount.exchange_rate,
@@ -912,6 +987,7 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         const [inserted] = await tx.insert(transactions).values({
           account_id: body.account_id,
           category_id: body.category_id ?? null,
+          category_source: body.category_id != null ? "user" : null,
           date: body.date,
           description: body.description ?? "",
           amount_fx: amountFx,
@@ -922,6 +998,7 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         }).returning();
         recomputeAccountBalance(tx, inserted.account_id);
         recordChange({ entity: "transaction", entityUuid: inserted.uuid, op: "upsert" });
+        if (inserted.category_id != null) markCategorizationDirty(tx, 1);
         return inserted;
       });
       res.status(201).json(await txView(row));
@@ -954,8 +1031,10 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         const rows = await tx.update(transactions)
           .set({ needs_review: false, updated_at: new Date().toISOString() })
           .where(and(eq(transactions.needs_review, true), cond))
-          .returning({ uuid: transactions.uuid });
+          .returning({ uuid: transactions.uuid, category_id: transactions.category_id });
         for (const r of rows) recordChange({ entity: "transaction", entityUuid: r.uuid, op: "upsert" });
+        // Approved categories become training data.
+        markCategorizationDirty(tx, rows.filter((r) => r.category_id != null).length);
         return rows.length;
       });
       res.json({ reviewed });
@@ -1010,6 +1089,84 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
       res.status(204).send();
     } catch (err) {
       sendError(res, err, "Failed to discard transaction");
+    }
+  });
+
+  const optionalId = (v: unknown) => (v === undefined || v === null ? undefined : v as number);
+  async function legsView(legs: (typeof transactions.$inferSelect)[]) {
+    return { legs: await Promise.all(legs.map((l) => txView(l))) };
+  }
+
+  // POST /api/transactions/:id/convert-to-transfer
+  //   { counterpart_account_id, counterpart_transaction_id? } -> { legs: [out, in] }
+  // Makes an expense the out leg (income the in leg) of a transfer with
+  // counterpart_account_id: a new leg is created there with the same value,
+  // or, with counterpart_transaction_id, that existing opposite row of the
+  // same amount and currency becomes the other leg. Works on imported rows
+  // (their amount, date and account stay); pending, split and transfer rows
+  // are refused. Clears the category, review and duplicate flags.
+  router.post("/:id/convert-to-transfer", async (req, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (id === null) return res.status(400).json({ error: "id must be a positive integer" });
+      const body = req.body as { counterpart_account_id?: unknown; counterpart_transaction_id?: unknown };
+      if (body.counterpart_account_id === undefined || body.counterpart_account_id === null) {
+        return res.status(400).json({ error: "counterpart_account_id is required" });
+      }
+      const legs = await convertToTransfer(db, id, {
+        counterpart_account_id: body.counterpart_account_id as number,
+        counterpart_transaction_id: optionalId(body.counterpart_transaction_id),
+      });
+      res.json(await legsView(legs));
+    } catch (err) {
+      sendError(res, err, "Failed to convert to a transfer");
+    }
+  });
+
+  // POST /api/transactions/:id/link-transfer { counterpart_transaction_id }
+  // -> { legs: [out, in] }. Accepts a Transfer Matching suggestion.
+  router.post("/:id/link-transfer", async (req, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (id === null) return res.status(400).json({ error: "id must be a positive integer" });
+      const other = (req.body as { counterpart_transaction_id?: unknown }).counterpart_transaction_id;
+      if (other === undefined || other === null) return res.status(400).json({ error: "counterpart_transaction_id is required" });
+      res.json(await legsView(await convertToTransfer(db, id, { counterpart_transaction_id: other as number })));
+    } catch (err) {
+      sendError(res, err, "Failed to link the transfer");
+    }
+  });
+
+  // POST /api/transactions/:id/dismiss-transfer { counterpart_transaction_id }
+  // -> 204. "Not a transfer": the pair is never suggested again.
+  router.post("/:id/dismiss-transfer", async (req, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (id === null) return res.status(400).json({ error: "id must be a positive integer" });
+      await dismissTransferMatch(db, id, (req.body as { counterpart_transaction_id?: unknown }).counterpart_transaction_id);
+      res.status(204).send();
+    } catch (err) {
+      sendError(res, err, "Failed to dismiss the suggestion");
+    }
+  });
+
+  // POST /api/transactions/:id/convert-from-transfer { category_id? }
+  // -> { transaction, counterpart } (counterpart null when deleted). Undoes a
+  // transfer: this leg becomes an expense/income again; the other leg is
+  // deleted if Convert to transfer created it, else it becomes an ordinary
+  // row needing review. Imported rows are never deleted.
+  router.post("/:id/convert-from-transfer", async (req, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (id === null) return res.status(400).json({ error: "id must be a positive integer" });
+      const categoryId = (req.body as { category_id?: unknown }).category_id ?? null;
+      const result = await convertFromTransfer(db, id, categoryId as number | null);
+      res.json({
+        transaction: await txView(result.transaction),
+        counterpart: result.counterpart ? await txView(result.counterpart) : null,
+      });
+    } catch (err) {
+      sendError(res, err, "Failed to convert the transfer back");
     }
   });
 
@@ -1090,16 +1247,20 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         // it, as on Cloud; an explicit needs_review wins.
         const reviewed = (split && splitTouched) || (categoryId != null && categoryId !== current.category_id);
         const nextNeedsReview = needs_review ?? (reviewed ? false : current.needs_review);
+        // A person changing the category makes it theirs (and trainable).
+        const categoryChanged = categoryId !== current.category_id;
+        const categorySource = categoryChanged ? (categoryId != null ? "user" as const : null) : current.category_source;
 
         const [updated] = await tx
           .update(transactions)
-          .set({ account_id, category_id: categoryId, date, description, amount_fx: amountFx, exchange_rate: rate, amount_usd: amountUsd, type, exclude_from_reports, needs_review: nextNeedsReview, updated_at: new Date().toISOString() })
+          .set({ account_id, category_id: categoryId, date, description, amount_fx: amountFx, exchange_rate: rate, amount_usd: amountUsd, type, exclude_from_reports, needs_review: nextNeedsReview, category_source: categorySource, updated_at: new Date().toISOString() })
           .where(and(eq(transactions.id, id)))
           .returning();
         // Rewritten even when kept: a new exchange rate re-derives the parts' USD.
         if (split || existingParts.length) await writeSplitParts(tx, updated, split);
         recomputeAccounts(tx, [current.account_id, updated.account_id]);
         recordChange({ entity: "transaction", entityUuid: updated.uuid, op: "upsert" });
+        if (categoryChanged || splitTouched) markCategorizationDirty(tx, 1);
         return updated;
       });
 

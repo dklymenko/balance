@@ -86,6 +86,9 @@ async function main(): Promise<void> {
   };
 
   runMigrations(db);
+  const { startCategorizationMaintenance } = await serverDist("lib/categorization.js") as {
+    startCategorizationMaintenance: (d: unknown) => void;
+  };
 
   // Second drizzle wrapper over the SAME connection, bound to the
   // sync-client's canonical device schema (table shapes match the embedded
@@ -143,6 +146,8 @@ async function main(): Promise<void> {
     console.log(`[desktop] Balance server on http://127.0.0.1:${port} (db: ${process.env.DATABASE_URL}${process.env.BALANCE_DB_KEY ? ", encrypted" : ""})`);
     parentPort?.postMessage({ type: "listening", port });
     if (process.env.BACKUP_DIR) startBackupSchedule(sqlite);
+    // Retrain the local categorizer if it is more than a day old.
+    startCategorizationMaintenance(db);
     scheduleSync(1_000); // catch up on anything queued while offline
   });
 

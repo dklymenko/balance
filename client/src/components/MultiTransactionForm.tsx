@@ -51,6 +51,8 @@ interface BulkRow {
   type: "debit" | "credit";
   tag_ids: number[];
   dupe_warning: DupeWarning | null;
+  // CSV/Amazon import: the engine's top guesses when it wasn't confident enough to fill one in.
+  suggested_category_ids?: number[];
   // Full Amazon item list from a match -- shown on demand, never saved to the DB.
   amazon_items?: string[];
 }
@@ -64,6 +66,7 @@ export interface InitialBulkRow {
   type?: "debit" | "credit";
   tag_ids?: number[];
   dupe_warning?: DupeWarning | null;
+  suggested_category_ids?: number[];
 }
 
 export interface BulkTransactionPayload {
@@ -324,6 +327,19 @@ export default function MultiTransactionForm({
                   <td className="py-1 pr-2 align-top">
                     <CategoryCell categories={categories} value={row.category_id}
                       onChange={id => updateRow(row.id, { category_id: id })} />
+                    {row.category_id === null && !!row.suggested_category_ids?.length && (
+                      <div className="mt-1 flex max-w-40 flex-wrap gap-1" aria-label="Suggested categories">
+                        {row.suggested_category_ids.map((cid) => {
+                          const c = categories.find((x) => x.id === cid);
+                          return c ? (
+                            <button key={cid} type="button" onClick={() => updateRow(row.id, { category_id: cid })}
+                              className="rounded-full border border-dashed border-sky-300 px-2 py-0.5 text-[11px] text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30">
+                              {c.name}
+                            </button>
+                          ) : null;
+                        })}
+                      </div>
+                    )}
                   </td>
                   <td className="py-1 pr-2 align-top">
                     <div className="flex items-center gap-1">

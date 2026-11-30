@@ -23,6 +23,9 @@ export interface AmazonCategoryPicker {
   categories: Category[];
   value: (row: AmazonMatchRow) => number | null;
   onChange: (rowId: string, categoryId: number | null) => void;
+  // The categorizer's top guesses for a row it wasn't confident about,
+  // offered as chips while no category is picked.
+  suggestions?: (row: AmazonMatchRow) => number[];
 }
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -97,15 +100,29 @@ export default function AmazonMatchList({ rows, selected, onToggle, canSelect = 
 }
 
 function CategoryRow({ row, picker }: { row: AmazonMatchRow; picker: AmazonCategoryPicker }) {
+  const value = picker.value(row);
+  const chips = value == null
+    ? (picker.suggestions?.(row) ?? []).map(id => picker.categories.find(c => c.id === id)).filter((c): c is Category => !!c)
+    : [];
   return (
     <div className="mt-1 ml-[9rem]">
       <CategoryCell
         categories={picker.categories}
-        value={picker.value(row)}
+        value={value}
         type={row.type}
         onChange={id => picker.onChange(row.id, id)}
         ariaLabel={`Category for ${USD.format(row.amount)} charge from ${fmtDate(row.date)}`}
       />
+      {chips.length > 0 && (
+        <div className="mt-1 flex flex-wrap gap-1" aria-label="Suggested categories">
+          {chips.map(c => (
+            <button key={c.id} type="button" onClick={() => picker.onChange(row.id, c.id)}
+              className="rounded-full border border-dashed border-sky-300 px-2 py-0.5 text-[11px] text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30">
+              {c.name}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

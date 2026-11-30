@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { Check, Clock3, Copy, Inbox, Split } from "lucide-react";
+import { ArrowLeftRight, Check, Clock3, Copy, Inbox, Split } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { txAmountClass, txSign } from "@/lib/money";
 import type { SplitPart } from "@/lib/splits";
+import type { TransferSuggestion } from "@/lib/transfers";
 
 // Row markers for what Balance Cloud replicates onto a Synced Desktop: bank
 // import state (Needs review, Pending, Possible duplicate) and Split
@@ -26,6 +27,8 @@ export interface MarkedTransaction {
   possible_duplicate_of?: string | null;
   splits?: SplitPart[];
   split_suggestion?: { category_ids: number[] } | null;
+  // Transfer Matching: for review rows, the other side of a likely transfer.
+  transfer_suggestion?: TransferSuggestion | null;
 }
 
 type T = (key: string) => string;
@@ -161,7 +164,7 @@ export function DuplicateButtons({ tx, onKeep, onDiscard }: {
 export function UsuallySplitChip({ tx, onOpen, disabled, compact }: {
   tx: MarkedTransaction; onOpen: (tx: MarkedTransaction) => void; disabled?: boolean; compact?: boolean;
 }) {
-  if (!tx.split_suggestion || tx.type === "transfer" || isSplitTx(tx)) return null;
+  if (!tx.split_suggestion || tx.transfer_suggestion || tx.type === "transfer" || isSplitTx(tx)) return null;
   return (
     <button type="button" disabled={disabled}
       onClick={(e) => { e.stopPropagation(); onOpen(tx); }}
@@ -172,5 +175,40 @@ export function UsuallySplitChip({ tx, onOpen, disabled, compact }: {
       )}>
       <Split className={compact ? "h-2.5 w-2.5" : "h-3 w-3"} /> Usually split
     </button>
+  );
+}
+
+// A review row that looks like one side of a transfer gets one chip that
+// links both sides (ahead of Usually split and category chips, which it
+// replaces), and a small "Not a transfer" to dismiss the suggestion.
+export function TransferChip({ tx, onLink, onDismiss, disabled, compact }: {
+  tx: MarkedTransaction;
+  onLink: (tx: MarkedTransaction) => void;
+  onDismiss: (tx: MarkedTransaction) => void;
+  disabled?: boolean;
+  compact?: boolean;
+}) {
+  const s = tx.transfer_suggestion;
+  if (!s || tx.type === "transfer" || isSplitTx(tx)) return null;
+  const other = s.counterpart_account_name ?? "other account";
+  return (
+    <span className={cn("inline-flex flex-wrap items-center", compact ? "gap-1" : "gap-1.5")}>
+      <button type="button" disabled={disabled}
+        onClick={(e) => { e.stopPropagation(); onLink(tx); }}
+        title={`${s.date} · ${s.description || other}`}
+        aria-label={`Link ${tx.description || "transaction"} as a transfer with ${other}`}
+        className={cn(
+          "inline-flex items-center gap-1 rounded-full border border-dashed border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/30",
+          compact ? "whitespace-nowrap px-1.5 text-[10px] leading-4" : "px-2 py-0.5 text-[11px]",
+        )}>
+        <ArrowLeftRight className={compact ? "h-2.5 w-2.5" : "h-3 w-3"} /> Link as transfer → {other}
+      </button>
+      <button type="button" disabled={disabled}
+        onClick={(e) => { e.stopPropagation(); onDismiss(tx); }}
+        aria-label={`Not a transfer: ${tx.description || "transaction"}`}
+        className={cn("text-muted-foreground underline-offset-2 hover:underline disabled:opacity-50", compact ? "text-[10px]" : "text-[11px]")}>
+        Not a transfer
+      </button>
+    </span>
   );
 }

@@ -23,6 +23,12 @@ type Call = { url: string; method: string; body: unknown };
 let calls: Call[];
 let candidatesBody: { account_id: number | null; candidates: AmazonCandidate[] };
 let suggestBody: unknown;
+// The suggest-categories body for one row: a confident category, or none with alternatives.
+const predicted = (category_id: number | null, alternatives: number[] = []) => ({
+  suggestions: [category_id],
+  predictions: [{ category_id, source: category_id ? "merchant" : null, confidence: category_id ? 1 : 0, rule_id: null,
+    alternatives: alternatives.map((id) => ({ category_id: id, p: 0.4 })) }],
+});
 
 function stubFetch() {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -58,7 +64,7 @@ const callsTo = (url: string, method = "GET") => calls.filter(c => c.url === url
 beforeEach(() => {
   calls = [];
   candidatesBody = { account_id: 3, candidates: CANDIDATES };
-  suggestBody = { suggestions: [null] };
+  suggestBody = predicted(null);
   stubFetch();
 });
 
@@ -123,7 +129,9 @@ describe("AmazonImportBanner", () => {
 
     // No suggestion for the item summary: the picker starts empty.
     await waitFor(() => expect(callsTo("/api/transactions/suggest-categories", "POST")).toHaveLength(1));
-    expect(callsTo("/api/transactions/suggest-categories", "POST")[0].body).toEqual({ descriptions: ["Echo Dot (+1 more)"] });
+    expect(callsTo("/api/transactions/suggest-categories", "POST")[0].body).toEqual({
+      rows: [{ description: "Echo Dot (+1 more)", amount_cents: 2222, type: "debit", date: "2026-11-20" }],
+    });
     expect(within(dialog).getByRole("combobox", { name: /^Category for/ })).toHaveTextContent("Category…");
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Update 1 charge" }));
@@ -156,7 +164,7 @@ describe("AmazonImportBanner", () => {
   }
 
   it("pre-selects the category suggested for the item summary and saves it with the description", async () => {
-    suggestBody = { suggestions: [5] };
+    suggestBody = predicted(5);
     const { dialog, onUpdated } = await openReview();
     const picker = await within(dialog).findByRole("combobox", { name: /^Category for/ });
     await waitFor(() => expect(picker).toHaveTextContent("Shopping › Electronics"));
@@ -170,7 +178,7 @@ describe("AmazonImportBanner", () => {
   });
 
   it("respects a manual category change over the suggestion", async () => {
-    suggestBody = { suggestions: [5] };
+    suggestBody = predicted(5);
     const { dialog, onUpdated } = await openReview();
     const picker = await within(dialog).findByRole("combobox", { name: /^Category for/ });
     await waitFor(() => expect(picker).toHaveTextContent("Shopping › Electronics"));
@@ -185,8 +193,19 @@ describe("AmazonImportBanner", () => {
     expect(body.description).toBe("Echo Dot (+1 more)");
   });
 
+  it("offers the alternatives as chips when no category is confident", async () => {
+    suggestBody = predicted(null, [6, 9, 5]);
+    const { dialog, onUpdated } = await openReview();
+    const chips = await within(dialog).findByLabelText("Suggested categories");
+    // The income category doesn't fit a debit.
+    expect(within(chips).getAllByRole("button").map((b) => b.textContent)).toEqual(["Household", "Electronics"]);
+    await userEvent.click(within(chips).getByRole("button", { name: "Household" }));
+    expect(within(dialog).queryByLabelText("Suggested categories")).toBeNull();
+    expect((await confirmAndGetPatch(dialog, onUpdated) as Record<string, unknown>).category_id).toBe(6);
+  });
+
   it("ignores a suggestion that does not fit the charge type and allows leaving it uncategorized", async () => {
-    suggestBody = { suggestions: [9] };
+    suggestBody = predicted(9);
     const { dialog, onUpdated } = await openReview();
     await waitFor(() => expect(callsTo("/api/transactions/suggest-categories", "POST")).toHaveLength(1));
     expect(within(dialog).getByRole("combobox", { name: /^Category for/ })).toHaveTextContent("Category…");
