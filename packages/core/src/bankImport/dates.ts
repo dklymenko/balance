@@ -91,3 +91,10 @@ export function startOfDayUnix(date: string, timeZone: string, addDays = 0): num
   if (second !== first) t = guess - second;
   return Math.floor(t / 1000);
 }
+
+// Calendar date (YYYY-MM-DD) of the instant `ms` in `timeZone` — e.g. the
+// household's "today" for a bank pull.
+export function dateInTimeZone(ms: number, timeZone: string): string {
+  const w = wallClock(ms, timeZone);
+  return `${pad(w.year, 4)}-${pad(w.month)}-${pad(w.day)}`;
+}
