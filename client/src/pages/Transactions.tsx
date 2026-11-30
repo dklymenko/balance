@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, ChevronDown, EyeOff, Pencil, Plus, Search, SlidersHorizontal, Split, Trash2, Upload, Wallet, X } from "lucide-react";
+import { ArrowLeftRight, ChevronDown, EyeOff, Pencil, Plus, Search, SlidersHorizontal, Split, Trash2, Undo2, Upload, Wallet, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -43,10 +43,12 @@ import TagPicker from "@/components/TagPicker";
 import OnboardingChecklist from "@/components/OnboardingChecklist";
 import EncryptionPrompt from "@/components/EncryptionPrompt";
 import {
-  ApproveButton, DuplicateActions, DuplicateButtons, ImportBadges, SplitBadge, UsuallySplitChip, isPossibleDuplicate, isSplitTx, splitLabel,
+  ApproveButton, DuplicateActions, DuplicateButtons, ImportBadges, SplitBadge, TransferChip, UsuallySplitChip, isPossibleDuplicate, isSplitTx, splitLabel,
 } from "@/components/TransactionMarkers";
 import SplitDialog, { type SplitTarget } from "@/components/SplitDialog";
 import { removeSplit, saveSplit, type SplitPart, type SplitPartInput, type SplitSuggestion } from "@/lib/splits";
+import ConvertTransferDialog from "@/components/ConvertTransferDialog";
+import { convertFromTransfer, dismissTransfer, linkTransfer, type ConvertSource, type TransferSuggestion } from "@/lib/transfers";
 
 interface FullAccount extends Account {
   balance: number;
@@ -88,6 +90,8 @@ interface Transaction {
   // usually split merchant, the categories to split into.
   splits?: SplitPart[];
   split_suggestion?: SplitSuggestion | null;
+  // Transfer Matching: for review rows, the other side of a likely transfer.
+  transfer_suggestion?: TransferSuggestion | null;
 }
 
 type DisplayRow =
@@ -175,6 +179,8 @@ export default function Transactions() {
   const [editingTx, setEditingTx] = useState<InitialTransaction | null>(null);
   // Split dialog: the row being split (a snapshot) and its suggestion.
   const [splitTx, setSplitTx] = useState<Transaction | null>(null);
+  // Convert to transfer dialog: the row being converted (a snapshot).
+  const [convertTx, setConvertTx] = useState<ConvertSource | null>(null);
   const [importing, setImporting] = useState(false);
   const [importMsg, setImportMsg] = useState<string | null>(null);
   const [loadingTx, setLoadingTx] = useState(true);
@@ -568,6 +574,71 @@ export default function Transactions() {
       reload();
     } catch (error) {
       setImportMsg(`Error: ${error instanceof Error ? error.message : "Couldn't discard the transaction"}`);
+    }
+  }
+
+  // Convert to Transfer, from the row actions or the edit form. Every change
+  // goes through the ledger, so on a Synced Desktop the legs sync to Cloud.
+  function openConvert(tx: Pick<Transaction, "id" | "account_id" | "account_name" | "type" | "amount_fx" | "date" | "description">) {
+    setFormOpen(false);
+    setEditingTx(null);
+    setConvertTx({
+      id: tx.id, account_id: tx.account_id, account_name: tx.account_name, type: tx.type,
+      amount_fx: tx.amount_fx, date: tx.date, description: tx.description,
+    });
+  }
+
+  function afterTransferChange(message: string) {
+    setImportMsg(message);
+    refreshAccounts();
+    reload();
+  }
+
+  async function convertBack(id: number) {
+    if (!window.confirm("Convert this transfer back to an expense/income? A transaction that was created for the other side is deleted; an existing one becomes an ordinary transaction again.")) return;
+    setFormOpen(false);
+    setEditingTx(null);
+    try {
+      await convertFromTransfer(id);
+      afterTransferChange("Converted back. Pick a category for it.");
+    } catch (error) {
+      setImportMsg(`Error: ${error instanceof Error ? error.message : "Couldn't convert the transfer back"}`);
+    }
+  }
+
+  // Transfer Matching chip: link both rows (both leave Needs review).
+  async function linkSuggested(tx: { id: number; transfer_suggestion?: TransferSuggestion | null }) {
+    const s = tx.transfer_suggestion;
+    if (!s) return;
+    setReviewBusy(true);
+    try {
+      await linkTransfer(tx.id, s.counterpart_transaction_id);
+      const gone = new Set([tx.id, s.counterpart_transaction_id]);
+      if (reviewOnly) {
+        const removed = txList.filter((item) => gone.has(item.id)).length;
+        setTxList((prev) => prev.filter((item) => !gone.has(item.id)));
+        setTotal((prev) => Math.max(0, prev - removed));
+      } else {
+        reload();
+      }
+      refreshAccounts();
+    } catch (error) {
+      setImportMsg(`Error: ${error instanceof Error ? error.message : "Couldn't link the transfer"}`);
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
+  async function dismissSuggested(tx: { id: number; transfer_suggestion?: TransferSuggestion | null }) {
+    const s = tx.transfer_suggestion;
+    if (!s) return;
+    try {
+      await dismissTransfer(tx.id, s.counterpart_transaction_id);
+      const pair = new Set([tx.id, s.counterpart_transaction_id]);
+      setTxList((prev) => prev.map((item) => (pair.has(item.id) && item.transfer_suggestion &&
+        pair.has(item.transfer_suggestion.counterpart_transaction_id) ? { ...item, transfer_suggestion: null } : item)));
+    } catch (error) {
+      setImportMsg(`Error: ${error instanceof Error ? error.message : "Couldn't dismiss the suggestion"}`);
     }
   }
 
@@ -1015,6 +1086,12 @@ export default function Transactions() {
                               </TableCell>
                               <TableCell>
                                 <div className="flex items-center gap-0.5 opacity-70 transition-opacity group-hover:opacity-100">
+                                  {from.transfer_group_id && (
+                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground" title="Convert back to expense/income"
+                                      aria-label="Convert transfer back to expense/income" onClick={() => convertBack(from.id)}>
+                                      <Undo2 className="w-3.5 h-3.5" />
+                                    </Button>
+                                  )}
                                   <Button aria-label="Edit transfer" variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditTransfer(from, to)}>
                                     <Pencil className="w-3.5 h-3.5" />
                                   </Button>
@@ -1058,6 +1135,7 @@ export default function Transactions() {
                                 )}
                                 <SplitBadge tx={tx} />
                                 <ImportBadges tx={tx} t={t} duplicate={false} />
+                                <TransferChip tx={tx} onLink={linkSuggested} onDismiss={dismissSuggested} disabled={reviewBusy} compact />
                                 <UsuallySplitChip tx={tx} onOpen={() => setSplitTx(tx)} disabled={reviewBusy} compact />
                                 <DuplicateActions tx={tx} t={t} onKeep={keepBoth} onDiscard={discardImport} />
                                 {tx.exclude_from_reports && (
@@ -1103,6 +1181,22 @@ export default function Transactions() {
                                 </Button>
                                 )}
                                 <div className="flex items-center gap-0.5 opacity-70 transition-opacity group-hover:opacity-100">
+                                  {tx.type !== "transfer" && !isSplitTx(tx) && !tx.pending && (
+                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground"
+                                      title="Convert to transfer…"
+                                      aria-label={`Convert ${tx.description || "transaction"} to a transfer`}
+                                      onClick={() => openConvert(tx)}>
+                                      <ArrowLeftRight className="w-3.5 h-3.5" />
+                                    </Button>
+                                  )}
+                                  {tx.type === "transfer" && tx.transfer_group_id && (
+                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground"
+                                      title="Convert back to expense/income"
+                                      aria-label={`Convert ${tx.description || "transfer"} back to expense/income`}
+                                      onClick={() => convertBack(tx.id)}>
+                                      <Undo2 className="w-3.5 h-3.5" />
+                                    </Button>
+                                  )}
                                   {tx.type !== "transfer" && (
                                     <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground"
                                       title={isSplitTx(tx) ? "Edit split" : "Split"}
@@ -1197,7 +1291,12 @@ export default function Transactions() {
                             {txSign(tx.type)}{USD.format(tx.amount_usd)}
                           </div>
                         </button>
-                        {tx.split_suggestion && !isSplitTx(tx) && tx.type !== "transfer" && (
+                        {tx.transfer_suggestion && !isSplitTx(tx) && tx.type !== "transfer" && (
+                          <div className="px-4 pb-2 pl-[4.25rem]">
+                            <TransferChip tx={tx} onLink={linkSuggested} onDismiss={dismissSuggested} disabled={reviewBusy} />
+                          </div>
+                        )}
+                        {tx.split_suggestion && !tx.transfer_suggestion && !isSplitTx(tx) && tx.type !== "transfer" && (
                           <div className="px-4 pb-2 pl-[4.25rem]">
                             <UsuallySplitChip tx={tx} onOpen={() => setSplitTx(tx)} disabled={reviewBusy} />
                           </div>
@@ -1345,6 +1444,18 @@ export default function Transactions() {
         initial={editingTx ?? undefined}
         defaultType={newTxType}
         title={editingTx ? "Edit Transaction" : "Add Transaction"}
+        onConvertToTransfer={editingTx && editingTx.type !== "transfer" && !(editingTx.splits?.length) ? () => openConvert({
+          id: editingTx.id, account_id: editingTx.account_id, account_name: editingTx.account_name ?? null, type: editingTx.type,
+          amount_fx: editingTx.amount_fx, date: editingTx.date, description: editingTx.description,
+        }) : undefined}
+        onConvertFromTransfer={editingTx?.type === "transfer" && editingTx.transfer_group_id ? () => void convertBack(editingTx.id) : undefined}
+      />
+      <ConvertTransferDialog
+        open={convertTx !== null}
+        onClose={() => setConvertTx(null)}
+        tx={convertTx}
+        accounts={accounts}
+        onDone={() => { setConvertTx(null); afterTransferChange("Converted to a transfer."); }}
       />
       <MultiTransactionForm
         open={multiFormOpen}

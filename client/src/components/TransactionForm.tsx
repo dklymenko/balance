@@ -134,6 +134,10 @@ interface Props {
   title?: string;
   // Preselect the type for a NEW transaction (e.g. from the FAB speed dial).
   defaultType?: "debit" | "credit" | "transfer";
+  // Editing an expense/income: "Convert to transfer…"; editing a transfer:
+  // "Convert back to expense/income".
+  onConvertToTransfer?: () => void;
+  onConvertFromTransfer?: () => void;
 }
 
 // Local (device-time) YYYY-MM-DD, offset by `days`. Uses the browser's timezone
@@ -171,6 +175,7 @@ function AccountSelect({ value, onChange, accounts, placeholder, ariaLabel, disa
 
 export default function TransactionForm({
   open, onClose, onSave, accounts, categories, allTags, onCreateTag, defaultAccountId, initial, title, defaultType,
+  onConvertToTransfer, onConvertFromTransfer,
 }: Props) {
   const isEditing = !!initial;
   const bankOwned = !!initial?.imported;
@@ -689,6 +694,19 @@ export default function TransactionForm({
               Transactions list when advanced features are enabled. */}
 
           {saveError && <p role="alert" className="text-sm text-destructive">{saveError}</p>}
+
+          {isEditing && initial?.type !== "transfer" && onConvertToTransfer && (
+            <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-sm text-primary hover:bg-transparent hover:underline"
+              onClick={onConvertToTransfer}>
+              Convert to transfer…
+            </Button>
+          )}
+          {isEditing && initial?.type === "transfer" && onConvertFromTransfer && (
+            <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-sm text-primary hover:bg-transparent hover:underline"
+              onClick={onConvertFromTransfer}>
+              Convert back to expense/income
+            </Button>
+          )}
 
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>

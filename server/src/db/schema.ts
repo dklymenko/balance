@@ -153,6 +153,11 @@ export const transactions = sqliteTable("transactions", {
   needs_review: integer("needs_review", { mode: "boolean" }).notNull().default(false), // "Unreviewed"
   possible_duplicate_of: text("possible_duplicate_of"), // uuid of the transaction it may repeat
 
+  // Local only (never on the wire): this transfer leg was created by
+  // "Convert to transfer", so "Convert back" deletes it instead of turning
+  // it into an ordinary row (lib/transfers.ts).
+  transfer_created_by_convert: integer("transfer_created_by_convert", { mode: "boolean" }).notNull().default(false),
+
   created_at: text("created_at").notNull().default(isoNow()),
   updated_at: text("updated_at").notNull().default(isoNow()),
 }, (table) => [
@@ -177,6 +182,19 @@ export const transactionSplits = sqliteTable("transaction_splits", {
   position: integer("position").notNull(),
   created_at: text("created_at").notNull().default(isoNow()),
 }, (table) => [index("transaction_splits_transaction_idx").on(table.transaction_id)]);
+
+// Transfer Matching pairs a person dismissed ("Not a transfer"), smaller id
+// first. Local only, like Cloud's own table: they are never suggested again
+// on this device.
+export const transferMatchDismissals = sqliteTable("transfer_match_dismissals", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  transaction_a_id: integer("transaction_a_id").notNull().references(() => transactions.id, { onDelete: "cascade" }),
+  transaction_b_id: integer("transaction_b_id").notNull().references(() => transactions.id, { onDelete: "cascade" }),
+  dismissed_at: text("dismissed_at").notNull().default(isoNow()),
+}, (table) => [
+  uniqueIndex("transfer_match_dismissals_pair_unique").on(table.transaction_a_id, table.transaction_b_id),
+  index("transfer_match_dismissals_b_idx").on(table.transaction_b_id),
+]);
 
 export const accountAdjustments = sqliteTable("account_adjustments", {
   id: integer("id").primaryKey({ autoIncrement: true }),
