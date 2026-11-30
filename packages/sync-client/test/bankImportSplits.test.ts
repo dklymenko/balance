@@ -140,4 +140,16 @@ describe("bank import and split replication on a device", () => {
       expect(upsertTransactionOp(unsplit, ACC, FOOD, [], splitPartsWire(db, unsplit.id)).data.splits).toEqual([]);
     } finally { sqlite.close(); }
   });
+
+  it("clears a possible duplicate on push after Keep both, and never sends a flag", () => {
+    const { db, sqlite } = makeDb();
+    try {
+      seedPage(db, { external_id: "sfin-1", needs_review: true, possible_duplicate_of: OTHER });
+      expect(upsertTransactionOp(storedTx(db), ACC, null, [], []).data).not.toHaveProperty("possible_duplicate_of");
+      db.update(schema.transactions).set({ possible_duplicate_of: null }).where(eq(schema.transactions.uuid, TX)).run();
+      const op = upsertTransactionOp(storedTx(db), ACC, null, [], []);
+      expect(op.data.possible_duplicate_of).toBeNull();
+      expect(op.data).not.toHaveProperty("external_id");
+    } finally { sqlite.close(); }
+  });
 });

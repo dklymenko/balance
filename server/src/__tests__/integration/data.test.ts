@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import request from "supertest";
 import { createApp } from "../../app.js";
 import { createTestDb } from "../../test/db.js";
+import { eq } from "drizzle-orm";
+import { transactions, transactionSplits } from "../../db/schema.js";
 
 async function makeApp() {
   const db = await createTestDb();
@@ -87,7 +89,7 @@ describe("POST /api/data/import", () => {
     expect(res.body.imported).toBe(7);
     expect(res.body.counts).toEqual({
       accounts: 1, categories: 2, tags: 1, transactions: 1,
-      account_adjustments: 1, transaction_tags: 1,
+      account_adjustments: 1, transaction_tags: 1, transaction_splits: 0,
     });
 
     const accs = (await as(app, H).get("/api/accounts")).body;
@@ -138,6 +140,83 @@ describe("POST /api/data/import", () => {
     expect(b.tags.map((row: { uuid: string }) => row.uuid)).toEqual(a.tags.map((row: { uuid: string }) => row.uuid));
     expect(b.transactions.map((row: { uuid: string }) => row.uuid)).toEqual(a.transactions.map((row: { uuid: string }) => row.uuid));
     expect(b.account_adjustments.map((row: { uuid: string }) => row.uuid)).toEqual(a.account_adjustments.map((row: { uuid: string }) => row.uuid));
+  });
+
+  it("round-trips split parts and bank-import review state", async () => {
+    const src = await makeApp();
+    const acc = (await as(src.app, "rt").post("/api/accounts").send(account("Checking"))).body;
+    const food = (await as(src.app, "rt").post("/api/categories").send({ name: "Food" })).body;
+    const home = (await as(src.app, "rt").post("/api/categories").send({ name: "Home" })).body;
+    const post = (description: string) => as(src.app, "rt").post("/api/transactions").send({
+      account_id: acc.id, category_id: null, date: "2026-03-10", description,
+      amount_fx: 100, exchange_rate: 1, type: "debit",
+    });
+    const split = (await post("Costco")).body;
+    const imported = (await post("Coffee")).body;
+    const repeat = (await post("Coffee again")).body;
+    src.db.insert(transactionSplits).values([
+      { transaction_id: split.id, category_id: home.id, amount_fx: 3000, amount_usd: 3000, position: 1 },
+      { transaction_id: split.id, category_id: food.id, amount_fx: 7000, amount_usd: 7000, position: 0 },
+    ]).run();
+    src.db.update(transactions).set({ external_id: "sfin-1", pending: true, needs_review: true })
+      .where(eq(transactions.id, imported.id)).run();
+    src.db.update(transactions).set({ external_id: "sfin-2", needs_review: true, possible_duplicate_of: imported.uuid })
+      .where(eq(transactions.id, repeat.id)).run();
+
+    const exported = (await as(src.app, "rt").get("/api/data/export")).body;
+    expect(exported.transaction_splits).toEqual([
+      { transaction_id: split.id, category_id: food.id, amount_fx: 7000, position: 0 },
+      { transaction_id: split.id, category_id: home.id, amount_fx: 3000, position: 1 },
+    ]);
+    const dst = await makeApp();
+    const res = await as(dst.app, "rt").post("/api/data/import").send(exported);
+    expect(res.status).toBe(201);
+    expect(res.body.counts.transaction_splits).toBe(2);
+
+    const b = (await as(dst.app, "rt").get("/api/data/export")).body;
+    const byUuid = new Map(b.transactions.map((t: { uuid: string }) => [t.uuid, t]));
+    expect(byUuid.get(imported.uuid)).toMatchObject({ external_id: "sfin-1", pending: true, needs_review: true, possible_duplicate_of: null });
+    expect(byUuid.get(repeat.uuid)).toMatchObject({ external_id: "sfin-2", pending: false, needs_review: true, possible_duplicate_of: imported.uuid });
+    expect(byUuid.get(split.uuid)).toMatchObject({ external_id: null, pending: false, needs_review: false, category_id: null });
+    const foodB = b.categories.find((c: { name: string }) => c.name === "Food").id;
+    const homeB = b.categories.find((c: { name: string }) => c.name === "Home").id;
+    const splitB = (byUuid.get(split.uuid) as { id: number }).id;
+    expect(b.transaction_splits).toEqual([
+      { transaction_id: splitB, category_id: foodB, amount_fx: 7000, position: 0 },
+      { transaction_id: splitB, category_id: homeB, amount_fx: 3000, position: 1 },
+    ]);
+    const usd = dst.db.select({ amount_usd: transactionSplits.amount_usd }).from(transactionSplits)
+      .orderBy(transactionSplits.position).all();
+    expect(usd.map((p) => p.amount_usd)).toEqual([7000, 3000]);
+  });
+
+  it("imports an archive written before splits and review state with defaults", async () => {
+    const legacy = archive();
+    for (const t of legacy.transactions as Record<string, unknown>[]) {
+      expect(t.needs_review).toBeUndefined();
+    }
+    expect((legacy as Record<string, unknown>).transaction_splits).toBeUndefined();
+    const { app } = await makeApp();
+    expect((await as(app, "legacy").post("/api/data/import").send(legacy)).status).toBe(201);
+    const b = (await as(app, "legacy").get("/api/data/export")).body;
+    expect(b.transaction_splits).toEqual([]);
+    for (const t of b.transactions) {
+      expect(t).toMatchObject({ external_id: null, pending: false, needs_review: false, possible_duplicate_of: null });
+    }
+  });
+
+  it("rejects a split that does not add up to its transaction", async () => {
+    const legacy = archive() as Record<string, unknown>;
+    const [t] = legacy.transactions as { id: number; amount_fx: number; category_id: number | null }[];
+    t.category_id = null;
+    legacy.transaction_splits = [
+      { transaction_id: t.id, category_id: null, amount_fx: 1, position: 0 },
+      { transaction_id: t.id, category_id: null, amount_fx: t.amount_fx, position: 1 },
+    ];
+    const { app } = await makeApp();
+    const res = await as(app, "bad").post("/api/data/import").send(legacy);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/add up/);
   });
 
   it("round-trips transfer direction without introducing balance drift", async () => {

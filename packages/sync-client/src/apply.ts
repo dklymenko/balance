@@ -13,7 +13,7 @@ import {
 } from "./schema.js";
 import type { DB, DbExecutor, Tx } from "./types.js";
 import {
-  validateEntityData,
+  isStorableCents, validateEntityData,
   type PullChange, type PullUpsertChange, type SnapshotResponse, type SyncEntity, type TransactionSplitData,
 } from "@balance/core";
 import { recomputeAccounts } from "./recompute.js";
@@ -134,7 +134,9 @@ function applyTransactionUpsert(exec: DbExecutor, uuid: string, d: Record<string
     description: str(d.description),
     amount_fx: num(d.amount_fx),
     exchange_rate: num(d.exchange_rate, 1),
-    amount_usd: Math.round(num(d.amount_fx) * num(d.exchange_rate, 1)),
+    // The sender's stored USD when present (keeps a transfer's legs equal);
+    // older servers omit it and it is derived as before.
+    amount_usd: isStorableCents(d.amount_usd) ? d.amount_usd : Math.round(num(d.amount_fx) * num(d.exchange_rate, 1)),
     type: str(d.type, "debit") as TransactionType,
     transfer_group_id: strOrNull(d.transfer_group_id),
     transfer_direction: (d.transfer_direction === "out" || d.transfer_direction === "in"

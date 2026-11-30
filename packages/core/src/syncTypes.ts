@@ -67,6 +67,11 @@ export interface TransactionData {
   description: string;
   amount_fx: number; // cents
   exchange_rate: number;
+  // The stored USD value (cents). Optional: older peers omit it and the
+  // receiver derives round(amount_fx x exchange_rate). A transfer's derived
+  // leg has amount_fx = round(amount_usd / rate), so that recompute can miss
+  // the other leg's amount_usd by a cent; sending it keeps the legs equal.
+  amount_usd?: number;
   type: TransactionType;
   transfer_group_id: string | null;
   transfer_direction: TransferDirection | null;
@@ -77,7 +82,8 @@ export interface TransactionData {
   tag_uuids: string[];
   // Bank import. Optional on the wire: older servers and devices neither send
   // nor expect them. The server is their only author; a device pushing them
-  // back may change needs_review (approving the row) and nothing else.
+  // back may change needs_review (approving the row) and clear
+  // possible_duplicate_of to null ("Keep both"), and nothing else.
   external_id?: string | null; // provider transaction identity; null = not imported
   pending?: boolean; // bank Pending Transaction
   needs_review?: boolean; // the glossary's "Unreviewed"
@@ -320,6 +326,9 @@ export function validateEntityData(entity: SyncEntity, raw: unknown): Record<str
         new Set(data.tag_uuids).size !== data.tag_uuids.length) fail("has invalid tag references");
     if (!isStorableCents(Math.round((data.amount_fx as number) * (data.exchange_rate as number)))) {
       fail("has an unrepresentable amount_fx x exchange_rate");
+    }
+    if (data.amount_usd !== undefined && !(isStorableCents(data.amount_usd) && data.amount_usd >= 0)) {
+      fail("has an invalid amount_usd");
     }
     // Bank-import fields are optional; validate only those present.
     if ((data.external_id !== undefined && !(data.external_id === null ||

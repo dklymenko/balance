@@ -3,7 +3,7 @@ import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { DrizzleDB } from "../db/types.js";
 import { runTransaction } from "../db/tx.js";
 import {
-  accounts, categories, tags, transactions, transactionTags,
+  accounts, categories, tags, transactions, transactionTags, transactionSplits,
   accountAdjustments, amazonOrders,
   type AccountType, type LiquidityType, type TransactionType, type CategoryKind,
 } from "../db/schema.js";
@@ -13,7 +13,7 @@ import { parseSampleDataset, seedSampleData } from "../lib/sampleData.js";
 import { recordChange } from "../lib/ledgerHooks.js";
 import { recomputeAccountBalance } from "../lib/recompute.js";
 import { errorStatus, sendError } from "../lib/validation.js";
-import { ArchiveError as CoreArchiveError, validateArchive } from "@balance/core";
+import { ArchiveError as CoreArchiveError, allocateUsdCents, validateArchive, type ArchiveSplit } from "@balance/core";
 
 // The "Balance archive": one portable, versioned JSON that GET /export
 // produces and POST /import consumes -- the interchange format for the
@@ -45,6 +45,7 @@ const MAX_ROWS: Record<string, number> = {
   transactions: 200_000,
   account_adjustments: 20_000,
   transaction_tags: 400_000,
+  transaction_splits: 400_000,
 };
 const MAX_STR = 10_000;
 
@@ -112,7 +113,13 @@ export function createDataRouter(db: DrizzleDB) {
         const txTags = txIds.length
           ? await tx.select().from(transactionTags).where(inArray(transactionTags.transaction_id, txIds))
           : [];
-        return { acc, cats, tagRows, txs, adj, txTags };
+        // Split parts in the archive's own shape: USD is re-derived on import.
+        const splits = await tx.select({
+          transaction_id: transactionSplits.transaction_id, category_id: transactionSplits.category_id,
+          amount_fx: transactionSplits.amount_fx, position: transactionSplits.position,
+        }).from(transactionSplits).where(undefined)
+          .orderBy(asc(transactionSplits.transaction_id), asc(transactionSplits.position), asc(transactionSplits.id));
+        return { acc, cats, tagRows, txs, adj, txTags, splits };
       });
 
       res.setHeader("Content-Disposition", `attachment; filename="balance-archive-${new Date().toISOString().slice(0, 10)}.json"`);
@@ -126,6 +133,7 @@ export function createDataRouter(db: DrizzleDB) {
         transactions: snapshot.txs,
         account_adjustments: snapshot.adj,
         transaction_tags: snapshot.txTags,
+        transaction_splits: snapshot.splits,
       });
     } catch (err) {
       console.error(err);
@@ -160,6 +168,7 @@ export function createDataRouter(db: DrizzleDB) {
         const txRows = tableOf(archive, "transactions");
         const adjRows = tableOf(archive, "account_adjustments");
         const linkRows = tableOf(archive, "transaction_tags");
+        const splitRows = archive.transaction_splits as ArchiveSplit[];
 
         const accountIds = new Map<number, number>();
         const accountUuids: string[] = [];
@@ -240,6 +249,7 @@ export function createDataRouter(db: DrizzleDB) {
         }
 
         const txIds = new Map<number, number>();
+        const txUsd = new Map<number, number>();
         const transactionUuids: string[] = [];
         for (const t of txRows) {
           must(isCents(t.id), "transactions.id must be an integer");
@@ -269,11 +279,36 @@ export function createDataRouter(db: DrizzleDB) {
               ? t.transfer_direction
               : null,
             exclude_from_reports: t.exclude_from_reports === true,
+            // Bank-import and review state, defaulted by validateArchive.
+            external_id: optStr(t.external_id),
+            pending: t.pending === true,
+            needs_review: t.needs_review === true,
+            possible_duplicate_of: optStr(t.possible_duplicate_of),
             ...(isStr(t.created_at) ? { created_at: t.created_at } : {}),
             ...(isStr(t.updated_at) ? { updated_at: t.updated_at } : {}),
           }).returning({ id: transactions.id, uuid: transactions.uuid });
           txIds.set(t.id, inserted.id);
+          txUsd.set(t.id, t.amount_usd);
           transactionUuids.push(inserted.uuid);
+        }
+
+        // Split parts (validated by validateArchive: grouped in position
+        // order, 0-based). USD is re-derived from the parent's amount_usd.
+        const partsByTx = new Map<number, ArchiveSplit[]>();
+        for (const p of splitRows) {
+          const list = partsByTx.get(p.transaction_id) ?? [];
+          list.push(p);
+          partsByTx.set(p.transaction_id, list);
+        }
+        for (const [archiveTxId, list] of partsByTx) {
+          const usd = allocateUsdCents(list.map((p) => p.amount_fx), txUsd.get(archiveTxId)!);
+          await tx.insert(transactionSplits).values(list.map((p, i) => ({
+            transaction_id: txIds.get(archiveTxId)!,
+            category_id: p.category_id == null ? null : categoryIds.get(p.category_id)!,
+            amount_fx: p.amount_fx,
+            amount_usd: usd[i],
+            position: p.position,
+          })));
         }
 
         const adjustmentUuids: string[] = [];
@@ -337,6 +372,7 @@ export function createDataRouter(db: DrizzleDB) {
           transactions: txRows.length,
           account_adjustments: adjRows.length,
           transaction_tags: linkRows.length,
+          transaction_splits: splitRows.length,
         };
       });
 
