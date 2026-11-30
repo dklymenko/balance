@@ -9,8 +9,14 @@
 // Device-sync extension: each row MAY carry a `uuid`, which the sync
 // import preserves so every local row acquires server identity with nothing
 // re-downloaded. Plain Archive v1 files without uuids stay valid.
+//
+// Later additions, all optional so older archives import unchanged: each
+// transaction's bank-import and review state (external_id, pending,
+// needs_review, possible_duplicate_of; absent = a manual, reviewed row) and
+// the transaction_splits table (absent = nothing is split).
 
-import { isStorableCents } from "./finance.js";
+import { isStorableCents, type TransactionType } from "./finance.js";
+import { splitPartsError } from "./split.js";
 
 export const ARCHIVE_FORMAT = "balance-archive";
 export const ARCHIVE_VERSION = 1;
@@ -32,6 +38,7 @@ const MAX_ROWS: Record<string, number> = {
   transactions: 200_000,
   account_adjustments: 20_000,
   transaction_tags: 400_000,
+  transaction_splits: 400_000,
 };
 const MAX_STR = 10_000;
 
@@ -42,6 +49,18 @@ function must(cond: boolean, msg: string): asserts cond {
 }
 
 const isCents = isStorableCents;
+
+// A transfer leg's money is consistent when amount_usd = round(amount_fx x
+// exchange_rate), which is how every edition derives USD, or when amount_fx =
+// round(amount_usd / exchange_rate), which is how both editions derive the
+// counterpart leg from the other leg's USD value. At a rate above 1 only the
+// second rule may hold: USD 1.01 -> GBP 0.80 at 1.27 -> USD 1.02.
+export function isConsistentTransferLeg(leg: { amount_fx: number; exchange_rate: number; amount_usd: number }): boolean {
+  return isCents(leg.amount_fx) && isCents(leg.amount_usd) && (
+    Math.round(leg.amount_fx * leg.exchange_rate) === leg.amount_usd ||
+    Math.round(leg.amount_usd / leg.exchange_rate) === leg.amount_fx
+  );
+}
 
 function isPositiveId(v: unknown): v is number {
   return isCents(v) && v > 0;
@@ -141,8 +160,23 @@ export interface ArchiveTransaction {
   transfer_group_id: string | null;
   transfer_direction?: string | null;
   exclude_from_reports: boolean;
+  // Bank import and review state; older archives omit them (defaults below).
+  external_id: string | null; // provider transaction identity; null = not imported
+  pending: boolean; // bank Pending Transaction
+  needs_review: boolean; // the glossary's "Unreviewed"
+  possible_duplicate_of: string | null; // uuid of the transaction it may repeat
   created_at?: string;
   updated_at?: string;
+}
+
+// One part of a Split Transaction, in its transaction's own currency. USD is
+// never carried: every edition re-derives it from the transaction's
+// amount_usd (allocateUsdCents), so the parts always add up.
+export interface ArchiveSplit {
+  transaction_id: number;
+  category_id: number | null;
+  amount_fx: number; // cents, positive
+  position: number; // 0-based order within the transaction
 }
 
 export interface ArchiveAdjustment {
@@ -170,6 +204,32 @@ export interface BalanceArchive {
   transactions: ArchiveTransaction[];
   account_adjustments: ArchiveAdjustment[];
   transaction_tags: ArchiveTagLink[];
+  transaction_splits: ArchiveSplit[];
+}
+
+// A transaction's bank-import and review state from an archive row, with
+// defaults for archives written before these fields existed. Shared with
+// importers that validate rows themselves. possible_duplicate_of is kept as
+// given; validateArchive clears one that names no transaction in the archive.
+export function archiveImportState(t: Record<string, unknown>): Pick<ArchiveTransaction, "external_id" | "pending" | "needs_review" | "possible_duplicate_of"> {
+  must(t.external_id == null || (typeof t.external_id === "string" && t.external_id.length > 0 && t.external_id.length <= 200),
+    "transactions.external_id must be a string of 1 to 200 characters or null");
+  must(t.pending == null || typeof t.pending === "boolean", "transactions.pending must be a boolean");
+  must(t.needs_review == null || typeof t.needs_review === "boolean", "transactions.needs_review must be a boolean");
+  must(t.possible_duplicate_of == null || (typeof t.possible_duplicate_of === "string" &&
+    t.possible_duplicate_of.length > 0 && t.possible_duplicate_of.length <= 64),
+  "transactions.possible_duplicate_of must be a string of 1 to 64 characters or null");
+  return {
+    external_id: t.external_id == null ? null : (t.external_id as string),
+    pending: t.pending === true,
+    needs_review: t.needs_review === true,
+    possible_duplicate_of: t.possible_duplicate_of == null ? null : (t.possible_duplicate_of as string),
+  };
+}
+
+export function requireUniqueExternalIds(rows: Array<{ external_id: string | null }>): void {
+  const values = rows.flatMap((row) => row.external_id == null ? [] : [row.external_id]);
+  must(new Set(values).size === values.length, "transactions.external_id values must be unique");
 }
 
 // Validate an untrusted parsed-JSON value into a typed archive. Throws
@@ -283,12 +343,20 @@ export function validateArchive(raw: unknown): BalanceArchive {
       transfer_group_id: optStr(t.transfer_group_id),
       transfer_direction: direction,
       exclude_from_reports: t.exclude_from_reports === true,
+      ...archiveImportState(t),
       ...(isStr(t.created_at) ? { created_at: t.created_at } : {}),
       ...(isStr(t.updated_at) ? { updated_at: t.updated_at } : {}),
     };
   });
   requireUniqueIds(transactions, "transactions");
   requireUniqueUuids(transactions, "transactions");
+  requireUniqueExternalIds(transactions);
+  // A duplicate flag must name a transaction in this archive by uuid; one
+  // that does not (an archive without uuids) cannot resolve after import.
+  const txUuids = new Set(transactions.flatMap((t) => t.uuid === undefined ? [] : [t.uuid]));
+  for (const t of transactions) {
+    if (t.possible_duplicate_of != null && !txUuids.has(t.possible_duplicate_of)) t.possible_duplicate_of = null;
+  }
 
   const transferGroups = new Map<string, ArchiveTransaction[]>();
   for (const transaction of transactions) {
@@ -324,11 +392,8 @@ export function validateArchive(raw: unknown): BalanceArchive {
     const outbound = group.find((row) => row.transfer_direction === "out")!;
     const inbound = group.find((row) => row.transfer_direction === "in")!;
     must(outbound.amount_usd === inbound.amount_usd, "transfer legs must carry the same amount_usd");
-    // Only the outbound leg derives amount_usd. The inbound amount_fx is
-    // round(amount_usd / destination rate), so round(inbound.amount_fx x rate)
-    // can miss amount_usd by a cent whenever the destination rate exceeds 1.
-    const outboundUsd = Math.round(outbound.amount_fx * outbound.exchange_rate);
-    must(isCents(outboundUsd) && outbound.amount_usd === outboundUsd, "outbound transfer amount is inconsistent");
+    must(isConsistentTransferLeg(outbound), "outbound transfer amount is inconsistent");
+    must(isConsistentTransferLeg(inbound), "inbound transfer amount is inconsistent");
   }
   const txIds = new Set(transactions.map((t) => t.id));
 
@@ -356,6 +421,36 @@ export function validateArchive(raw: unknown): BalanceArchive {
   });
   must(new Set(transaction_tags.map((link) => `${link.transaction_id}:${link.tag_id}`)).size === transaction_tags.length, "transaction_tags entries must be unique");
 
+  // Split parts: grouped per transaction in position order (ties keep file
+  // order), renumbered 0..n-1, and held to the same rules as a live split.
+  const txById = new Map(transactions.map((t) => [t.id, t]));
+  const partsByTx = new Map<number, ArchiveSplit[]>();
+  tableOf(raw, "transaction_splits").forEach((p, index) => {
+    must(isPositiveId(p.transaction_id) && txIds.has(p.transaction_id), "transaction_splits.transaction_id references a missing transaction");
+    must(p.category_id == null || (isPositiveId(p.category_id) && categoryIds.has(p.category_id)), "transaction_splits.category_id references a missing category");
+    must(isCents(p.amount_fx) && p.amount_fx > 0, "transaction_splits.amount_fx must be positive integer cents");
+    must(p.position == null || isCents(p.position), "transaction_splits.position must be an integer");
+    const list = partsByTx.get(p.transaction_id) ?? [];
+    list.push({
+      transaction_id: p.transaction_id,
+      category_id: p.category_id == null ? null : (p.category_id as number),
+      amount_fx: p.amount_fx,
+      position: typeof p.position === "number" ? p.position : index,
+    });
+    partsByTx.set(p.transaction_id, list);
+  });
+  const transaction_splits: ArchiveSplit[] = [];
+  for (const [txId, list] of partsByTx) {
+    const parent = txById.get(txId)!;
+    list.sort((a, b) => a.position - b.position);
+    const structural = splitPartsError(parent.amount_fx, parent.type as TransactionType, list);
+    must(structural === null, `transaction_splits for transaction ${txId}: ${structural}`);
+    must(parent.category_id == null, `transaction ${txId} is split and cannot also have a category`);
+    must(parent.type !== "debit" || list.every((p) => p.category_id == null || categoryById.get(p.category_id)!.kind !== "income"),
+      "an income category can't be used on a debit split part");
+    list.forEach((p, i) => transaction_splits.push({ ...p, position: i }));
+  }
+
   return {
     format: ARCHIVE_FORMAT,
     version: ARCHIVE_VERSION,
@@ -366,5 +461,6 @@ export function validateArchive(raw: unknown): BalanceArchive {
     transactions,
     account_adjustments,
     transaction_tags,
+    transaction_splits,
   };
 }

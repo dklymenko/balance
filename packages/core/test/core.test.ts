@@ -74,6 +74,107 @@ describe("archive integrity", () => {
     expect(() => validateArchive({ ...archive(), accounts: [archive().accounts[0], archive().accounts[0]] })).toThrow(/unique/);
     expect(() => validateArchive({ ...archive(), transactions: [{ ...archive().transactions[0], amount_usd: 501 }] })).toThrow(/must equal/);
   });
+
+  // Both editions build a transfer the same way: the outbound leg derives
+  // amount_usd = round(amount_fx x rate), and the other leg carries the same
+  // amount_usd with amount_fx = round(amount_usd / its rate). Converting an
+  // incoming deposit into a transfer makes the derived leg the outbound one.
+  function transferArchive(rate: number, usd: number, derivedLeg: "in" | "out", fxDelta = 0) {
+    const base = archive();
+    const fx = { ...base.accounts[0], id: 2, uuid: "account-2", name: "Savings GBP", base_currency: "GBP", exchange_rate: rate };
+    const leg = {
+      category_id: null, date: "2026-09-14", description: "Move", type: "transfer",
+      transfer_group_id: "group-fx", exclude_from_reports: false, amount_usd: usd,
+    };
+    const other = derivedLeg === "in" ? "out" : "in";
+    return {
+      ...base,
+      accounts: [base.accounts[0], fx],
+      transactions: [
+        { ...leg, id: 1, account_id: 1, amount_fx: usd, exchange_rate: 1, transfer_direction: other },
+        { ...leg, id: 2, account_id: 2, amount_fx: Math.round(usd / rate) + fxDelta, exchange_rate: rate, transfer_direction: derivedLeg },
+      ],
+    };
+  }
+
+  it("accepts every transfer leg the editions derive, including rates above 1", () => {
+    // USD 1.01 -> GBP round(101 / 1.27) = 80, and round(80 x 1.27) = 102.
+    expect(validateArchive(transferArchive(1.27, 101, "in")).transactions).toHaveLength(2);
+    for (const rate of [1.27, 1.08, 0.79, 0.0067, 151.3]) {
+      for (let usd = 1; usd <= 5_000; usd++) {
+        if (Math.round(usd / rate) <= 0) continue;
+        for (const derived of ["in", "out"] as const) {
+          expect(() => validateArchive(transferArchive(rate, usd, derived)), `${rate} ${usd} ${derived}`).not.toThrow();
+        }
+      }
+    }
+  });
+
+  it("rejects transfer legs whose amount_fx matches neither rounding rule", () => {
+    expect(() => validateArchive(transferArchive(1.27, 101, "in", 1))).toThrow(/inbound transfer amount is inconsistent/);
+    expect(() => validateArchive(transferArchive(1.27, 101, "in", -1))).toThrow(/inbound transfer amount is inconsistent/);
+    expect(() => validateArchive(transferArchive(1.27, 101, "out", 1))).toThrow(/outbound transfer amount is inconsistent/);
+  });
+
+  it("rejects negative or unrepresentable RSU market values", () => {
+    const rsu = (shares_quantity: number, current_price_usd: number) => ({
+      ...archive(),
+      accounts: [{ ...archive().accounts[0], account_type: "RSU", shares_quantity, current_price_usd }],
+    });
+    expect(validateArchive(rsu(10, 15_000)).accounts).toHaveLength(1);
+    expect(() => validateArchive(rsu(1, -1))).toThrow(/current_price_usd/);
+    expect(() => validateArchive(rsu(1_000_000_000, MAX_CENTS))).toThrow(/market value/);
+  });
+
+  it("defaults review state and splits for archives written before they existed", () => {
+    const parsed = validateArchive(archive());
+    expect(parsed.transactions[0]).toMatchObject({ external_id: null, pending: false, needs_review: false, possible_duplicate_of: null });
+    expect(parsed.transaction_splits).toEqual([]);
+  });
+
+  it("keeps bank-import and review state, and clears a duplicate flag that names no archived transaction", () => {
+    const base = archive();
+    const first = { ...base.transactions[0], external_id: "sfin-1", pending: true, needs_review: true };
+    const second = { ...first, id: 2, uuid: "transaction-2", external_id: "sfin-2", pending: false, possible_duplicate_of: "transaction-1" };
+    const third = { ...first, id: 3, uuid: "transaction-3", external_id: null, possible_duplicate_of: "gone" };
+    const parsed = validateArchive({ ...base, transactions: [first, second, third] });
+    expect(parsed.transactions.map((t) => [t.external_id, t.pending, t.needs_review, t.possible_duplicate_of])).toEqual([
+      ["sfin-1", true, true, null], ["sfin-2", false, true, "transaction-1"], [null, true, true, null],
+    ]);
+    expect(() => validateArchive({ ...base, transactions: [first, { ...second, external_id: "sfin-1" }] })).toThrow(/external_id values must be unique/);
+    expect(() => validateArchive({ ...base, transactions: [{ ...first, needs_review: "yes" }] })).toThrow(/needs_review/);
+    expect(() => validateArchive({ ...base, transactions: [{ ...first, external_id: "" }] })).toThrow(/external_id/);
+  });
+
+  it("validates split parts and returns them in position order", () => {
+    const base = archive();
+    const withSplits = (parts: Record<string, unknown>[], over: Record<string, unknown> = {}) => ({
+      ...base,
+      categories: [
+        { id: 1, name: "Food", parent_id: null, kind: "expense" },
+        { id: 2, name: "Salary", parent_id: null, kind: "income" },
+      ],
+      transactions: [{ ...base.transactions[0], ...over }],
+      transaction_splits: parts,
+    });
+    const parsed = validateArchive(withSplits([
+      { transaction_id: 1, category_id: null, amount_fx: 200, amount_usd: 200, position: 5 },
+      { transaction_id: 1, category_id: 1, amount_fx: 300, position: 2 },
+    ]));
+    expect(parsed.transaction_splits).toEqual([
+      { transaction_id: 1, category_id: 1, amount_fx: 300, position: 0 },
+      { transaction_id: 1, category_id: null, amount_fx: 200, position: 1 },
+    ]);
+    const two = (a: number, b: number, category = 1) => [
+      { transaction_id: 1, category_id: category, amount_fx: a, position: 0 },
+      { transaction_id: 1, category_id: null, amount_fx: b, position: 1 },
+    ];
+    expect(() => validateArchive(withSplits(two(300, 201)))).toThrow(/add up/);
+    expect(() => validateArchive(withSplits(two(300, 200), { category_id: 1 }))).toThrow(/cannot also have a category/);
+    expect(() => validateArchive(withSplits(two(300, 200, 2)))).toThrow(/income category/);
+    expect(() => validateArchive(withSplits(two(300, 200, 9)))).toThrow(/missing category/);
+    expect(() => validateArchive(withSplits([{ transaction_id: 9, category_id: null, amount_fx: 500 }]))).toThrow(/missing transaction/);
+  });
 });
 
 describe("sync wire validation", () => {
