@@ -37,6 +37,15 @@ export function isRawAmazonDescriptor(description: string): boolean {
   return AMAZON_RE.test(d) && RAW_DESCRIPTOR_RE.test(d) && !ITEM_SUMMARY_RE.test(d);
 }
 
+// A charge in the designated Amazon account still named after Amazon.
+// Bank-imported rows carry SimpleFIN's cleaned payee ("Amazon"), not the
+// raw card descriptor, so any Amazon mention counts there unless a match
+// already replaced it with an item summary.
+export function isAmazonCharge(description: string): boolean {
+  const d = description.trim();
+  return AMAZON_RE.test(d) && !ITEM_SUMMARY_RE.test(d);
+}
+
 // Bank-imported charges are offered for matching while they are recent
 // enough for Amazon's order history to still cover them.
 const CANDIDATE_WINDOW_DAYS = 90;
@@ -273,11 +282,11 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
   }
 
   // GET /api/imports/amazon-candidates
-  // Recent charges in the designated Amazon account whose description is
-  // still a raw Amazon card descriptor (typically rows imported from the bank
-  // through Balance Cloud). Read-only: this never scrapes. Without a
-  // designated account it counts raw descriptors across all accounts so the
-  // client can suggest choosing one.
+  // Recent charges in the designated Amazon account whose description still
+  // names Amazon (typically rows imported from the bank through Balance
+  // Cloud, described by the cleaned payee "Amazon"). Read-only: this never
+  // scrapes. Without a designated account it counts raw card descriptors
+  // across all accounts so the client can suggest choosing one.
   router.get("/amazon-candidates", async (_req, res) => {
     try {
       const accountId = await getAmazonAccountId(db, readSettings);
@@ -302,7 +311,8 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
         ))
         .orderBy(desc(transactions.date), desc(transactions.id));
       const candidates = rows
-        .filter(r => !tried.has(r.uuid) && isRawAmazonDescriptor(r.description))
+        .filter(r => !tried.has(r.uuid) &&
+          (accountId !== null ? isAmazonCharge(r.description) : isRawAmazonDescriptor(r.description)))
         .slice(0, MAX_CANDIDATES)
         .map(({ uuid: _uuid, ...r }) => ({ ...r, amount_fx: fromCents(r.amount_fx) }));
       res.json({ account_id: accountId, candidates });
