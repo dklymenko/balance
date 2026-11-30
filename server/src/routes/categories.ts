@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { DrizzleDB } from "../db/types.js";
 import { runTransaction } from "../db/tx.js";
 import { categories } from "../db/schema.js";
@@ -139,9 +139,20 @@ router.patch("/:id", async (req, res) => {
     if (name !== undefined && !validName(name)) return res.status(400).json({ error: "name must be between 1 and 200 characters" });
     if (kind !== undefined && !CATEGORY_KINDS.has(kind)) return res.status(400).json({ error: "invalid category kind" });
     const row = await runTransaction(db, async (tx) => {
-      const [current] = await tx.select({ id: categories.id }).from(categories)
+      const [current] = await tx.select({ id: categories.id, parent_id: categories.parent_id }).from(categories)
         .where(and(eq(categories.id, id)));
       if (!current) throw Object.assign(new Error("Category not found"), { status: 404 });
+      // Rename: two categories under the same parent can't share a name
+      // (ignoring case), the same rule Batch Import dedupes by.
+      if (name !== undefined) {
+        const parentId = parent_id !== undefined ? parent_id : current.parent_id;
+        const siblings = await tx.select({ id: categories.id, name: categories.name }).from(categories)
+          .where(parentId == null ? isNull(categories.parent_id) : eq(categories.parent_id, parentId));
+        const wanted = name.trim().toLowerCase();
+        if (siblings.some((c) => c.id !== id && c.name.trim().toLowerCase() === wanted)) {
+          throw Object.assign(new Error(`A category named "${name.trim()}" already exists here`), { status: 409 });
+        }
+      }
       if (parent_id !== undefined && !(await canUseAsParent(tx, parent_id, id))) {
         throw Object.assign(new Error("parent must be a different top-level category"), { status: 400 });
       }

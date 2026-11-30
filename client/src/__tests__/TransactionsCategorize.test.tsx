@@ -90,7 +90,8 @@ describe("Transactions -- categorization on this Mac", () => {
   it("starts a rule from a row with Always categorize like this", async () => {
     renderPage();
     await screen.findByText("BLUE BOTTLE");
-    fireEvent.click(within(rowOf("BLUE BOTTLE")).getByRole("button", { name: "Always categorize like this: BLUE BOTTLE" }));
+    fireEvent.click(within(rowOf("BLUE BOTTLE")).getByRole("button", { name: "More actions for BLUE BOTTLE" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Always categorize like this: BLUE BOTTLE" }));
     const dialog = await screen.findByRole("dialog");
     expect(calls.some((c) => c.url === "/api/transaction-rules/from-transaction/4" && c.method === "POST")).toBe(true);
     expect(within(dialog).getByDisplayValue("blue bottle")).toBeInTheDocument();

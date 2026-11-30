@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronsUpDown, ChevronRight, ChevronDown, Plus, Trash2 } from "lucide-react";
+import { Check, ChevronsUpDown, ChevronRight, ChevronDown, Pencil, Plus, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { rankCategoryMatches } from "@/lib/categorySearch";
 import { tagColor } from "@/components/TagPicker";
@@ -39,6 +39,34 @@ interface TagItem {
 interface CategoryTree {
   parent: Category;
   children: Category[];
+}
+
+const MAX_CATEGORY_NAME = 200;
+
+// Why a new name can't be used, or null when it can: the server's rules
+// (1-200 characters, no two siblings sharing a name, ignoring case).
+function renameProblem(cat: Category, name: string, all: Category[]): string | null {
+  const trimmed = name.trim();
+  if (!trimmed) return "Enter a name.";
+  if (name.length > MAX_CATEGORY_NAME) return `Use at most ${MAX_CATEGORY_NAME} characters.`;
+  const clash = all.find((c) => c.id !== cat.id && c.parent_id === cat.parent_id
+    && c.name.trim().toLowerCase() === trimmed.toLowerCase());
+  return clash ? `A category named "${clash.name}" already exists here.` : null;
+}
+
+function RenameButton({ cat, onRename }: { cat: Category; onRename: (cat: Category) => void }) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label={`Rename category ${cat.name}`}
+      title="Rename"
+      className="h-7 w-7 text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+      onClick={() => onRename(cat)}
+    >
+      <Pencil className="w-3.5 h-3.5" />
+    </Button>
+  );
 }
 
 async function responseError(response: Response, fallback: string): Promise<string> {
@@ -122,6 +150,10 @@ export default function Categories() {
   const [parentSearch, setParentSearch] = useState("");
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  // Rename dialog: the category being renamed and the draft name.
+  const [renaming, setRenaming] = useState<Category | null>(null);
+  const [renameName, setRenameName] = useState("");
+  const [renameError, setRenameError] = useState<string | null>(null);
 
   // Tags state
   const [tagItems, setTagItems] = useState<TagItem[]>([]);
@@ -257,6 +289,36 @@ export default function Categories() {
     }
   }
 
+  function openRename(cat: Category) {
+    setRenaming(cat);
+    setRenameName(cat.name);
+    setRenameError(null);
+  }
+
+  async function handleRename(e: React.FormEvent) {
+    e.preventDefault();
+    if (!renaming) return;
+    if (renameName.trim() === renaming.name) { setRenaming(null); return; }
+    const problem = renameProblem(renaming, renameName, categories);
+    if (problem) { setRenameError(problem); return; }
+    setRenameError(null);
+    setSaving(true);
+    try {
+      const response = await fetch(`/api/categories/${renaming.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: renameName.trim() }),
+      });
+      if (!response.ok) throw new Error(await responseError(response, "Couldn't rename the category."));
+      setRenaming(null);
+      await load();
+    } catch (cause) {
+      setRenameError(cause instanceof Error ? cause.message : "Couldn't rename the category.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleSetKind(cat: Category, kind: "expense" | "income" | "both") {
     setActionError(null);
     try {
@@ -346,6 +408,7 @@ export default function Categories() {
                 </button>
                 <div className="flex items-center gap-1">
                   <KindToggle cat={parent} onSetKind={handleSetKind} />
+                  <RenameButton cat={parent} onRename={openRename} />
                   <Button
                     variant="ghost"
                     size="icon"
@@ -367,6 +430,7 @@ export default function Categories() {
                   </div>
                   <div className="flex items-center gap-1">
                     <KindToggle cat={child} onSetKind={handleSetKind} />
+                    <RenameButton cat={child} onRename={openRename} />
                     <Button
                       variant="ghost"
                       size="icon"
@@ -449,6 +513,7 @@ export default function Categories() {
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="e.g. Groceries"
+                maxLength={MAX_CATEGORY_NAME}
                 required
               />
             </div>
@@ -542,6 +607,37 @@ export default function Categories() {
             )}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>Cancel</Button>
+              <Button type="submit" disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Rename dialog */}
+      <Dialog open={renaming !== null} onOpenChange={(v) => { if (!v) setRenaming(null); }}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Rename Category</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleRename} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="cat-rename">Name</Label>
+              <Input
+                id="cat-rename"
+                value={renameName}
+                onChange={(e) => { setRenameName(e.target.value); setRenameError(null); }}
+                maxLength={MAX_CATEGORY_NAME}
+                autoFocus
+                required
+              />
+            </div>
+            {renameError && (
+              <p role="alert" className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+                {renameError}
+              </p>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setRenaming(null)}>Cancel</Button>
               <Button type="submit" disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
             </DialogFooter>
           </form>
