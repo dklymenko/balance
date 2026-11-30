@@ -2,9 +2,10 @@ import { Router } from "express";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { DrizzleDB } from "../db/types.js";
 import { runTransaction } from "../db/tx.js";
+import { resetCategorizationModel } from "../lib/categorization.js";
 import {
   accounts, categories, tags, transactions, transactionTags,
-  accountAdjustments, amazonOrders,
+  accountAdjustments, amazonOrders, transactionRules,
   type AccountType, type LiquidityType, type TransactionType, type CategoryKind,
 } from "../db/schema.js";
 import { fromCents } from "../lib/finance.js";
@@ -340,6 +341,7 @@ export function createDataRouter(db: DrizzleDB) {
         };
       });
 
+      resetCategorizationModel(db); // retrains from the restored ledger on next use
       const imported = Object.values(counts).reduce((s, n) => s + n, 0);
       res.status(201).json({ imported, counts });
     } catch (err) {
@@ -422,6 +424,9 @@ export function createDataRouter(db: DrizzleDB) {
         await tx.delete(categories);
         await tx.delete(tags);
         await tx.delete(amazonOrders);
+        // The rules and model described the old books.
+        await tx.delete(transactionRules);
+        resetCategorizationModel(tx);
         // Account deletion cascades its transactions and adjustments on every
         // replica; category and tag tombstones reproduce their own cascades.
         for (const row of accountRows) recordChange({ entity: "account", entityUuid: row.uuid, op: "delete" });
@@ -446,6 +451,7 @@ export function createDataRouter(db: DrizzleDB) {
       const dataset = parseSampleDataset((req.body as { dataset?: unknown }).dataset);
       if (!dataset) return res.status(400).json({ error: "Unknown sample dataset" });
       const counts = await seedSampleData(db, dataset);
+      resetCategorizationModel(db);
       res.status(201).json({ ok: true, dataset, ...counts });
     } catch (err) {
       sendError(res, err, "Failed to load sample data");

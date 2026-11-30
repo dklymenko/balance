@@ -12,6 +12,7 @@ import { createImportsRouter } from "./routes/imports.js";
 import { createDataRouter } from "./routes/data.js";
 import { createInsightsRouter } from "./routes/insights.js";
 import { createSettingsRouter, getSetting } from "./routes/settings.js";
+import { createCategorizeRouter, createCategorizationRouter, createTransactionRulesRouter } from "./routes/categorization.js";
 import type { ScrapeFn } from "./lib/amazonScraper.js";
 import { readLocalSettings, type LocalSettings } from "./lib/localSettings.js";
 import { LOCAL_HOUSEHOLD_NAME } from "./lib/identity.js";
@@ -149,6 +150,9 @@ export function createApp(
   app.use("/api/data", createDataRouter(db));
   app.use("/api/insights", createInsightsRouter(db));
   app.use("/api/settings", createSettingsRouter(db, readSettings));
+  app.use("/api/categorize", createCategorizeRouter(db));
+  app.use("/api/categorization", createCategorizationRouter(db));
+  app.use("/api/transaction-rules", createTransactionRulesRouter(db));
 
   // Unmatched API routes return a JSON 404. Registered after all routers and
   // before the SPA fallback so an unknown /api path never receives index.html.

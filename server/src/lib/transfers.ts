@@ -11,6 +11,7 @@ import { isSplitTx } from "./categorizedLines.js";
 import { recomputeAccounts } from "./recompute.js";
 import { recordChange } from "./ledgerHooks.js";
 import { httpError, splitPartsFor } from "./splits.js";
+import { markCategorizationDirty } from "./categorization.js";
 
 // Convert to Transfer, Transfer Matching links and their undo: the local
 // port of Balance Cloud's services/transfers.ts. A person turns an ordinary
@@ -61,7 +62,7 @@ async function assertConvertible(db: DrizzleDB, row: Row, which: string): Promis
 function legFields(groupId: string, direction: "out" | "in") {
   return {
     type: "transfer" as TransactionType, transfer_group_id: groupId, transfer_direction: direction,
-    transfer_created_by_convert: false, category_id: null,
+    transfer_created_by_convert: false, category_id: null, category_source: null,
     needs_review: false, possible_duplicate_of: null, updated_at: new Date().toISOString(),
   };
 }
@@ -72,7 +73,7 @@ export function ordinaryLegFields(leg: Pick<Row, "transfer_direction">) {
   return {
     type: (leg.transfer_direction === "out" ? "debit" : "credit") as TransactionType,
     transfer_group_id: null, transfer_direction: null, transfer_created_by_convert: false,
-    category_id: null, needs_review: true, updated_at: new Date().toISOString(),
+    category_id: null, category_source: null, needs_review: true, updated_at: new Date().toISOString(),
   };
 }
 
@@ -179,7 +180,7 @@ export async function convertFromTransfer(db: DrizzleDB, id: number, categoryId:
 
     const [updated] = await tx.update(transactions).set({
       ...fields,
-      category_id: categoryId,
+      category_id: categoryId, category_source: categoryId != null ? "user" : null,
       needs_review: false, // a person just decided what this row is
     }).where(eq(transactions.id, row.id)).returning();
     recordChange({ entity: "transaction", entityUuid: updated.uuid, op: "upsert" });
@@ -193,6 +194,7 @@ export async function convertFromTransfer(db: DrizzleDB, id: number, categoryId:
       recordChange({ entity: "transaction", entityUuid: other.uuid, op: "upsert" });
     }
     recomputeAccounts(tx, [row.account_id, other.account_id]);
+    if (categoryId != null) markCategorizationDirty(tx, 1);
     return { transaction: updated, counterpart };
   });
 }
