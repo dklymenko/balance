@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { CategoryCell } from "@/components/MultiTransactionForm";
 import type { Category } from "@/components/TransactionForm";
@@ -41,9 +41,11 @@ interface Props {
   // Rows that can't be selected render a disabled checkbox.
   canSelect?: (row: AmazonMatchRow) => boolean;
   categoryPicker?: AmazonCategoryPicker;
+  // Further rows of the same review (Whole Foods splits), after these.
+  children?: ReactNode;
 }
 
-export default function AmazonMatchList({ rows, selected, onToggle, canSelect = () => true, categoryPicker }: Props) {
+export default function AmazonMatchList({ rows, selected, onToggle, canSelect = () => true, categoryPicker, children }: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   function toggleExpanded(id: string) {
@@ -95,6 +97,7 @@ export default function AmazonMatchList({ rows, selected, onToggle, canSelect = 
           )}
         </div>
       ))}
+      {children}
     </div>
   );
 }

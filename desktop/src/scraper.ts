@@ -5,6 +5,7 @@ import type { AmazonOrder, ScrapeWindow } from "./types";
 import { isAmazonNavigation } from "./navigation";
 import { amazonPartitionFor } from "./partitions";
 import { flushAmazonSignIn } from "./amazonSession";
+import { detailsReadyScript, wholeFoodsDetailsScript, wholeFoodsDetailsUrl } from "./wholeFoodsDetails";
 
 // The scrape window is a real, visible browser the user signs in to; the
 // packaged app's isolated session persists between runs. Cookie values are
@@ -17,6 +18,11 @@ const PAGE_SIZE = 10;
 const MAX_PAGES = 30; // hard cap so we don't loop forever
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000; // 5 min for the user to type credentials + 2FA
 const POLL_INTERVAL_MS = 1000;
+// Whole Foods details pages: how long to wait for the item list to render,
+// and for "View all items" to finish expanding it.
+const DETAILS_READY_TIMEOUT_MS = 30 * 1000;
+const EXPAND_OPTIONS = { timeoutMs: 15 * 1000, pollMs: 500, stablePolls: 3 };
+const MAX_WHOLE_FOODS_ORDERS = 60;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -70,6 +76,23 @@ export async function scrapeAmazonOrders(w: ScrapeWindow): Promise<AmazonOrder[]
       if (oldestOnPage && oldestOnPage < w.oldestIso) break;
     }
 
+    // Whole Foods orders: the list card has no prices, so read each order's
+    // details page in this same window (Amazon-only navigation still applies).
+    // A page that does not load in time is skipped, never fatal.
+    const wholeFoods = collected.filter(o => o.whole_foods && o.amazon_order_id).slice(0, MAX_WHOLE_FOODS_ORDERS);
+    for (const order of wholeFoods) {
+      const url = wholeFoodsDetailsUrl(order.amazon_order_id!);
+      if (!url || win.isDestroyed()) continue;
+      try {
+        await win.loadURL(url);
+        if (!(await waitForDetails(win))) continue;
+        const read: { text: string } = await win.webContents.executeJavaScript(wholeFoodsDetailsScript(EXPAND_OPTIONS));
+        if (typeof read?.text === "string") order.wholefoods_text = read.text;
+      } catch {
+        // Leave this order without details; the next run tries again.
+      }
+    }
+
     return collected;
   } finally {
     try {
@@ -100,6 +123,17 @@ function readyCheckScript(containerSelector: string): string {
     if (!el || el.getClientRects().length === 0) return null;
     return location.href;
   })()`;
+}
+
+async function waitForDetails(win: BrowserWindow): Promise<boolean> {
+  const deadline = Date.now() + DETAILS_READY_TIMEOUT_MS;
+  while (Date.now() < deadline && !win.isDestroyed()) {
+    const state: string | null = await win.webContents.executeJavaScript(detailsReadyScript()).catch(() => null);
+    if (state === "ready") return true;
+    if (state === "signin") return false;
+    await sleep(POLL_INTERVAL_MS);
+  }
+  return false;
 }
 
 async function waitForOrdersPage(win: BrowserWindow, containerSelector: string): Promise<void> {
