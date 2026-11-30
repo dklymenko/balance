@@ -142,7 +142,7 @@ describe("AmazonImportBanner", () => {
     expect(patches[0].url).toBe("/api/transactions/11");
     expect(patches[0].body).toEqual({
       account_id: 3, category_id: 7, date: "2026-11-20", description: "Echo Dot (+1 more)",
-      amount_fx: 22.22, exchange_rate: 1, type: "debit", exclude_from_reports: false,
+      amount_fx: 22.22, exchange_rate: 1, type: "debit", exclude_from_reports: false, needs_review: false,
     });
   });
 
@@ -173,7 +173,7 @@ describe("AmazonImportBanner", () => {
 
     expect(await confirmAndGetPatch(dialog, onUpdated)).toEqual({
       account_id: 3, category_id: 5, date: "2026-11-20", description: "Echo Dot (+1 more)",
-      amount_fx: 22.22, exchange_rate: 1, type: "debit", exclude_from_reports: false,
+      amount_fx: 22.22, exchange_rate: 1, type: "debit", exclude_from_reports: false, needs_review: false,
     });
   });
 

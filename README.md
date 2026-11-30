@@ -59,7 +59,10 @@ Amazon card (chosen in Settings) has recent charges that still carry the
 bank's descriptor, the Transactions page offers to match them, and Amazon opens
 only if you click Match now. Confirmed matches replace the description with
 the item names, and you can pick each charge's category in the same step
-(pre-filled from how you categorized similar items before).
+(pre-filled from how you categorized similar items before). A Whole Foods
+charge on any card is matched to its Amazon order the same way and offered as
+a split by item category, with the bag fee and sales tax already allocated so
+the parts add up to the bank amount.
 
 The matching handles the awkward parts: split shipments, deferred billing, and
 orders that bill days after you place them. You sign in directly on Amazon's

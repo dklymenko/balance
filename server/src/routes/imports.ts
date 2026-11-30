@@ -6,6 +6,7 @@ import type { ScrapeFn, AmazonOrder } from "../lib/amazonScraper.js";
 import type { LocalSettings } from "../lib/localSettings.js";
 import { toCents as dollarsToCents, fromCents } from "../lib/finance.js";
 import { getAmazonAccountId, getSetting, setSetting } from "./settings.js";
+import { matchStored, readStoredOrders, wholeFoodsCharges } from "./wholeFoods.js";
 
 interface PreviewRow {
   date: string;       // YYYY-MM-DD
@@ -287,6 +288,9 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
   // Cloud, described by the cleaned payee "Amazon"). Read-only: this never
   // scrapes. Without a designated account it counts raw card descriptors
   // across all accounts so the client can suggest choosing one.
+  // `wholefoods`: Whole Foods charges on any account that an order could
+  // split: posted, unsplit and still awaiting review (and not yet tried), or
+  // matching a Whole Foods order kept from an earlier run.
   router.get("/amazon-candidates", async (_req, res) => {
     try {
       const accountId = await getAmazonAccountId(db, readSettings);
@@ -315,7 +319,17 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
           (accountId !== null ? isAmazonCharge(r.description) : isRawAmazonDescriptor(r.description)))
         .slice(0, MAX_CANDIDATES)
         .map(({ uuid: _uuid, ...r }) => ({ ...r, amount_fx: fromCents(r.amount_fx) }));
-      res.json({ account_id: accountId, candidates });
+      const wfCharges = await wholeFoodsCharges(db);
+      const ready = new Set(matchStored(await readStoredOrders(db), wfCharges).map(p => p.charge.id));
+      const wholefoods = wfCharges
+        .filter(c => ready.has(c.id) || (c.needs_review && !tried.has(c.uuid) && c.date >= cutoff))
+        .slice(0, MAX_CANDIDATES)
+        .map(c => ({
+          id: c.id, account_id: c.account_id, category_id: c.category_id, date: c.date, description: c.description,
+          amount_fx: fromCents(c.amount_fx), exchange_rate: c.exchange_rate, type: c.type as "debit",
+          exclude_from_reports: c.exclude_from_reports,
+        }));
+      res.json({ account_id: accountId, candidates, wholefoods });
     } catch (err) {
       console.error("[amazon-candidates]", err);
       res.status(500).json({ error: "Failed to find Amazon charges" });
