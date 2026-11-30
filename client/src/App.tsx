@@ -10,6 +10,8 @@ const Reports = lazy(() => import("@/pages/Reports"));
 const Accounts = lazy(() => import("@/pages/Accounts"));
 const Categories = lazy(() => import("@/pages/Categories"));
 const Household = lazy(() => import("@/pages/Household"));
+const TransactionRules = lazy(() => import("@/pages/TransactionRules"));
+const CategorizationQuality = lazy(() => import("@/pages/CategorizationQuality"));
 
 function App() {
   return (
@@ -21,6 +23,8 @@ function App() {
         <Route path="/accounts" element={<Accounts />} />
         <Route path="/categories" element={<Categories />} />
         <Route path="/settings/household" element={<Household />} />
+        <Route path="/settings/rules" element={<TransactionRules />} />
+        <Route path="/settings/categorization" element={<CategorizationQuality />} />
         <Route path="*" element={<Navigate to="/transactions" replace />} />
       </Route>
     </Routes>

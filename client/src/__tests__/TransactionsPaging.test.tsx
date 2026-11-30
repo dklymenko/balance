@@ -77,7 +77,7 @@ describe("Transactions -- server-side pagination", () => {
     // never the whole ledger.
     const calls = (fetch as unknown as { mock: { calls: [string][] } }).mock.calls
       .map((c) => String(c[0]))
-      .filter((u) => u.includes("/api/transactions"));
+      .filter((u) => u.includes("/api/transactions?"));
     expect(calls).toHaveLength(1);
     expect(calls[0]).toContain("limit=100");
     expect(calls[0]).toContain("offset=0");

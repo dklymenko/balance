@@ -34,6 +34,12 @@ export type TransactionType = "debit" | "credit" | "transfer";
 // (money-in) transactions; "expense" is the default and unrestricted.
 export type CategoryKind = "income" | "expense" | "both";
 
+// Who chose a transaction's category: a person, a Transaction Rule, merchant
+// memory or the classifier (lib/categorization.ts).
+export type CategorySource = "user" | "rule" | "merchant" | "model";
+export type RuleDirection = "out" | "in";
+export type CategorizationStatus = "untrained" | "trained" | "error";
+
 // created_at/updated_at are ISO-8601 text (the client expects ISO strings and
 // sorts/filters on them lexically), matching JS `new Date().toISOString()`.
 const isoNow = () => sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`;
@@ -153,6 +159,16 @@ export const transactions = sqliteTable("transactions", {
   needs_review: integer("needs_review", { mode: "boolean" }).notNull().default(false), // "Unreviewed"
   possible_duplicate_of: text("possible_duplicate_of"), // uuid of the transaction it may repeat
 
+  // Local only (never on the wire): who chose category_id on this device
+  // (null: nobody local, e.g. a row as Cloud replicated it). Training skips
+  // a row still awaiting review unless a person chose its category here.
+  category_source: text("category_source").$type<CategorySource>(),
+
+  // Local only (never on the wire): this transfer leg was created by
+  // "Convert to transfer", so "Convert back" deletes it instead of turning
+  // it into an ordinary row (lib/transfers.ts).
+  transfer_created_by_convert: integer("transfer_created_by_convert", { mode: "boolean" }).notNull().default(false),
+
   created_at: text("created_at").notNull().default(isoNow()),
   updated_at: text("updated_at").notNull().default(isoNow()),
 }, (table) => [
@@ -177,6 +193,64 @@ export const transactionSplits = sqliteTable("transaction_splits", {
   position: integer("position").notNull(),
   created_at: text("created_at").notNull().default(isoNow()),
 }, (table) => [index("transaction_splits_transaction_idx").on(table.transaction_id)]);
+
+// Transfer Matching pairs a person dismissed ("Not a transfer"), smaller id
+// first. Local only, like Cloud's own table: they are never suggested again
+// on this device.
+export const transferMatchDismissals = sqliteTable("transfer_match_dismissals", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  transaction_a_id: integer("transaction_a_id").notNull().references(() => transactions.id, { onDelete: "cascade" }),
+  transaction_b_id: integer("transaction_b_id").notNull().references(() => transactions.id, { onDelete: "cascade" }),
+  dismissed_at: text("dismissed_at").notNull().default(isoNow()),
+}, (table) => [
+  uniqueIndex("transfer_match_dismissals_pair_unique").on(table.transaction_a_id, table.transaction_b_id),
+  index("transfer_match_dismissals_b_idx").on(table.transaction_b_id),
+]);
+
+// Transaction Rules, local to this device (Cloud's rules don't replicate
+// yet). Lower priority runs first; the first match wins.
+export const transactionRules = sqliteTable("transaction_rules", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  uuid: uuidCol(),
+  priority: integer("priority").notNull().default(0),
+  name: text("name").notNull().default(""),
+  desc_contains: text("desc_contains"),
+  desc_starts_with: text("desc_starts_with"),
+  desc_equals: text("desc_equals"),
+  amount_min_cents: integer("amount_min_cents"),
+  amount_max_cents: integer("amount_max_cents"),
+  direction: text("direction").$type<RuleDirection>(),
+  // Deleting the account disables the rule first (routes/accounts.ts), so
+  // SET NULL never silently widens it to every account.
+  account_id: integer("account_id").references(() => accounts.id, { onDelete: "set null" }),
+  set_category_id: integer("set_category_id").references(() => categories.id, { onDelete: "set null" }),
+  // Tag ids to add (JSON array); ids of tags deleted since are ignored.
+  set_label_ids: text("set_label_ids", { mode: "json" }).$type<number[]>().notNull().default(sql`'[]'`),
+  rename: text("rename"),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  created_at: text("created_at").notNull().default(isoNow()),
+  updated_at: text("updated_at").notNull().default(isoNow()),
+}, (table) => [
+  uniqueIndex("transaction_rules_uuid_unique").on(table.uuid),
+  index("transaction_rules_priority_idx").on(table.priority),
+]);
+
+// The ledger's trained categorizer (one row, id 1): merchant memory and the
+// classifier as @balance/core JSON, the replay-chosen threshold and the
+// replay summary behind it. dirty_count counts category changes since the
+// last training (lib/categorization.ts retrains on it).
+export const categorizationModel = sqliteTable("categorization_model", {
+  id: integer("id").primaryKey(),
+  model: text("model"), // serializeModel JSON; null below the cold-start minimum
+  memory: text("memory"), // MerchantMemory JSON
+  threshold: real("threshold"), // NEVER_THRESHOLD (1.01) while the model is unused
+  metrics: text("metrics"), // JSON replay summary
+  rows_used: integer("rows_used").notNull().default(0),
+  trained_at: text("trained_at"),
+  status: text("status").$type<CategorizationStatus>().notNull().default("untrained"),
+  dirty_count: integer("dirty_count").notNull().default(0),
+  last_error: text("last_error"),
+});
 
 export const accountAdjustments = sqliteTable("account_adjustments", {
   id: integer("id").primaryKey({ autoIncrement: true }),

@@ -170,6 +170,23 @@ export default function Household() {
         </Link>
       </section>
 
+      <section className="space-y-2">
+        <h2 className="text-sm font-medium">Categorization</h2>
+        <p className="text-xs text-muted-foreground">
+          Rules and suggestions that fill in categories for you, learned on this Mac.
+        </p>
+        <Link to="/settings/rules"
+          className="flex items-center justify-between rounded-md border border-border px-3 py-2 text-sm hover:bg-secondary">
+          <span>Transaction rules</span>
+          <ChevronRight className="h-4 w-4 text-muted-foreground" />
+        </Link>
+        <Link to="/settings/categorization"
+          className="flex items-center justify-between rounded-md border border-border px-3 py-2 text-sm hover:bg-secondary">
+          <span>Categorization quality</span>
+          <ChevronRight className="h-4 w-4 text-muted-foreground" />
+        </Link>
+      </section>
+
       {(
         <section className="space-y-2">
           <h2 className="text-sm font-medium"><label htmlFor="base-currency">{t("settings.baseCurrency")}</label></h2>

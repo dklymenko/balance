@@ -3,7 +3,7 @@ import request from "supertest";
 import type { Express } from "express";
 import { createApp } from "../../app.js";
 import { createTestDb } from "../../test/db.js";
-import { isRawAmazonDescriptor } from "../../routes/imports.js";
+import { isAmazonCharge, isRawAmazonDescriptor } from "../../routes/imports.js";
 import { setChangeSink, type LedgerChange } from "../../lib/ledgerHooks.js";
 
 // Bank-imported Amazon charges: detection of raw card descriptors in the
@@ -62,6 +62,13 @@ describe("isRawAmazonDescriptor", () => {
     "STARBUCKS*1234",
     "",
   ])("does not treat %s as raw", (d) => expect(isRawAmazonDescriptor(d)).toBe(false));
+});
+
+describe("isAmazonCharge", () => {
+  it.each(["Amazon", "AMAZON MKTPL*2K4LN", "Amzn Digital", "amazon prime"])(
+    "treats %s as an Amazon charge", (d) => expect(isAmazonCharge(d)).toBe(true));
+  it.each(["Echo Dot (+2 more)", "Whole Foods", "STARBUCKS*1234", ""])(
+    "does not treat %s as an Amazon charge", (d) => expect(isAmazonCharge(d)).toBe(false));
 });
 
 describe("Amazon account setting", () => {
@@ -125,6 +132,18 @@ describe("GET /api/imports/amazon-candidates", () => {
     expect(body.candidates.find(c => c.id === raw2.id)).toMatchObject({
       account_id: card.id, amount_fx: 9.99, exchange_rate: 1, type: "debit", date: daysAgo(89),
     });
+  });
+
+  it("finds bank-imported charges described by the cleaned payee \"Amazon\"", async () => {
+    const app = makeApp();
+    const card = await createAccount(app, "Amazon Card");
+    const other = await createAccount(app, "Checking");
+    const payee = await createTx(app, card.id, "Amazon");
+    await createTx(app, card.id, "Whole Foods");
+    await createTx(app, card.id, "Echo Dot (+2 more)");
+    await createTx(app, other.id, "Amazon");
+    await request(app).patch("/api/settings").send({ amazon_account_id: card.id });
+    expect((await candidates(app)).candidates.map(c => c.id)).toEqual([payee.id]);
   });
 
   it("without an Amazon account, counts raw descriptors in every account", async () => {

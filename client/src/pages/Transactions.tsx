@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, ChevronDown, EyeOff, Pencil, Plus, Search, SlidersHorizontal, Split, Trash2, Upload, Wallet, X } from "lucide-react";
+import { ArrowLeftRight, ChevronDown, EyeOff, Pencil, Plus, Search, SlidersHorizontal, Sparkles, Split, Trash2, Undo2, Upload, Wallet, Wand2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import { Badge, badgeVariants } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -43,10 +43,14 @@ import TagPicker from "@/components/TagPicker";
 import OnboardingChecklist from "@/components/OnboardingChecklist";
 import EncryptionPrompt from "@/components/EncryptionPrompt";
 import {
-  ApproveButton, DuplicateActions, DuplicateButtons, ImportBadges, SplitBadge, UsuallySplitChip, isPossibleDuplicate, isSplitTx, splitLabel,
+  ApproveButton, DuplicateActions, DuplicateButtons, ImportBadges, SplitBadge, TransferChip, UsuallySplitChip, isPossibleDuplicate, isSplitTx, splitLabel,
 } from "@/components/TransactionMarkers";
 import SplitDialog, { type SplitTarget } from "@/components/SplitDialog";
 import { removeSplit, saveSplit, type SplitPart, type SplitPartInput, type SplitSuggestion } from "@/lib/splits";
+import ConvertTransferDialog from "@/components/ConvertTransferDialog";
+import RuleEditor, { type RuleDraft } from "@/components/RuleEditor";
+import { draftRuleFromTransaction, sourceHint, suggestMany, type Alternative } from "@/lib/categorization";
+import { convertFromTransfer, dismissTransfer, linkTransfer, type ConvertSource, type TransferSuggestion } from "@/lib/transfers";
 
 interface FullAccount extends Account {
   balance: number;
@@ -88,6 +92,10 @@ interface Transaction {
   // usually split merchant, the categories to split into.
   splits?: SplitPart[];
   split_suggestion?: SplitSuggestion | null;
+  // Transfer Matching: for review rows, the other side of a likely transfer.
+  transfer_suggestion?: TransferSuggestion | null;
+  // Who chose the category on this Mac (null: as Balance Cloud sent it).
+  category_source?: "user" | "rule" | "merchant" | "model" | null;
 }
 
 type DisplayRow =
@@ -130,6 +138,62 @@ function accountLabel(tx: Transaction): string | null {
 // Category to show in the ledger. Transfers have no category, but reading a
 // blank/"Uncategorized" cell for them is confusing -- show the (translated)
 // "Transfer" label passed in.
+// Why a machine-chosen category, while the row still needs review: "Rule:
+// Rent" for this Mac's rules, and for a Synced row Balance Cloud
+// categorized on import, "Set automatically".
+function WhyCategory({ tx }: { tx: Transaction }) {
+  if (!tx.needs_review || tx.type === "transfer" || !tx.category_name) return null;
+  const hint = sourceHint(tx.category_source, tx.category_name) ??
+    (tx.imported && tx.category_source == null ? "Set automatically" : null);
+  if (!hint) return null;
+  return (
+    <span className={cn(badgeVariants({ variant: "outline" }), "text-[10px] gap-1 whitespace-nowrap font-normal text-muted-foreground")}
+      title="Chosen automatically">
+      <Sparkles className="w-2.5 h-2.5" /> {hint}
+    </span>
+  );
+}
+
+// Same rule as the form: income categories only on money in.
+function fitsType(c: Category, type: Transaction["type"]): boolean {
+  if (type === "credit") return c.kind === "income" || c.kind === "both";
+  return type === "debit" && c.kind !== "income";
+}
+
+// One-click category chips (up to 3) for an uncategorized row, from this
+// Mac's categorizer. compact: the table's narrow column.
+function SuggestionChips({ tx, suggestions, categories, onPick, disabled, compact }: {
+  tx: Transaction;
+  suggestions: Alternative[] | undefined;
+  categories: Category[];
+  onPick: (tx: Transaction, categoryId: number) => void;
+  disabled?: boolean;
+  compact?: boolean;
+}) {
+  if (tx.category_id != null || tx.type === "transfer" || isSplitTx(tx) || tx.split_suggestion || tx.transfer_suggestion || !suggestions?.length) return null;
+  const chips = suggestions
+    .map((a) => categories.find((c) => c.id === a.category_id))
+    .filter((c): c is Category => !!c && fitsType(c, tx.type))
+    .slice(0, 3);
+  if (chips.length === 0) return null;
+  return (
+    <span className={cn("flex flex-wrap items-center", compact ? "basis-full gap-x-1 gap-y-0.5" : "gap-1")}
+      aria-label="Suggested categories">
+      {chips.map((c) => (
+        <button key={c.id} type="button" disabled={disabled} title={compact ? c.name : undefined}
+          onClick={(e) => { e.stopPropagation(); onPick(tx, c.id); }}
+          aria-label={`Set category ${c.name} on ${tx.description || "transaction"}`}
+          className={cn(
+            "rounded-full border border-dashed border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30",
+            compact ? "max-w-[7.5rem] truncate whitespace-nowrap px-1.5 text-[10px] leading-4" : "px-2 py-0.5 text-[11px]",
+          )}>
+          {c.name}
+        </button>
+      ))}
+    </span>
+  );
+}
+
 function categoryText(tx: Transaction, transferLabel: string): string | null {
   if (tx.type === "transfer") return transferLabel;
   if (isSplitTx(tx)) return splitLabel(tx);
@@ -175,6 +239,11 @@ export default function Transactions() {
   const [editingTx, setEditingTx] = useState<InitialTransaction | null>(null);
   // Split dialog: the row being split (a snapshot) and its suggestion.
   const [splitTx, setSplitTx] = useState<Transaction | null>(null);
+  // Convert to transfer dialog: the row being converted (a snapshot).
+  const [convertTx, setConvertTx] = useState<ConvertSource | null>(null);
+  // Suggestion chips for uncategorized rows, by transaction id.
+  const [rowSuggestions, setRowSuggestions] = useState<Map<number, Alternative[]>>(new Map());
+  const [ruleDraft, setRuleDraft] = useState<RuleDraft | null>(null);
   const [importing, setImporting] = useState(false);
   const [importMsg, setImportMsg] = useState<string | null>(null);
   const [loadingTx, setLoadingTx] = useState(true);
@@ -571,6 +640,136 @@ export default function Transactions() {
     }
   }
 
+  // One request for the loaded uncategorized rows' suggestions (never applied).
+  useEffect(() => {
+    const missing = txList.filter((tx) => tx.category_id == null && tx.type !== "transfer" && !isSplitTx(tx) &&
+      !tx.split_suggestion && !tx.transfer_suggestion && !rowSuggestions.has(tx.id)).slice(0, 1000);
+    if (missing.length === 0) return;
+    let cancelled = false;
+    void suggestMany(missing.map((tx) => ({
+      description: tx.description, amount_cents: Math.round(Math.abs(tx.amount_fx) * 100),
+      type: tx.type as "debit" | "credit", date: tx.date,
+    }))).then((predictions) => {
+      if (cancelled) return;
+      setRowSuggestions((prev) => {
+        const next = new Map(prev);
+        missing.forEach((tx, i) => {
+          const p = predictions[i];
+          const ids = p ? [p.category_id, ...p.alternatives.map((a) => a.category_id)] : [];
+          const unique = [...new Set(ids.filter((id): id is number => id != null))];
+          next.set(tx.id, unique.map((id) => ({ category_id: id, p: 0 })));
+        });
+        return next;
+      });
+    });
+    return () => { cancelled = true; };
+    // rowSuggestions is read only to skip rows already asked about.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [txList]);
+
+  // One click on a suggestion: set the category (a person's choice, which
+  // also reviews an Unreviewed row; on a Synced Desktop it syncs).
+  async function setRowCategory(tx: Transaction, categoryId: number) {
+    setReviewBusy(true);
+    try {
+      await requireOk(await fetch(`/api/transactions/${tx.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          account_id: tx.account_id, category_id: categoryId, date: tx.date, description: tx.description,
+          amount_fx: tx.amount_fx, exchange_rate: tx.exchange_rate, type: tx.type, exclude_from_reports: tx.exclude_from_reports,
+        }),
+      }), "Couldn't set the category");
+      if (reviewOnly) {
+        setTxList((prev) => prev.filter((item) => item.id !== tx.id));
+        setTotal((prev) => Math.max(0, prev - 1));
+      } else {
+        const name = categories.find((c) => c.id === categoryId)?.name ?? null;
+        setTxList((prev) => prev.map((item) => (item.id === tx.id
+          ? { ...item, category_id: categoryId, category_name: name, category_source: "user", needs_review: false }
+          : item)));
+      }
+    } catch (error) {
+      setImportMsg(`Error: ${error instanceof Error ? error.message : "Couldn't set the category"}`);
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
+  // "Always categorize like this": a rule drafted from the row, opened in the editor.
+  async function startRuleFrom(txId: number) {
+    try {
+      setRuleDraft(await draftRuleFromTransaction(txId));
+    } catch (error) {
+      setImportMsg(`Error: ${error instanceof Error ? error.message : "Couldn't start a rule from this transaction"}`);
+    }
+  }
+
+  // Convert to Transfer, from the row actions or the edit form. Every change
+  // goes through the ledger, so on a Synced Desktop the legs sync to Cloud.
+  function openConvert(tx: Pick<Transaction, "id" | "account_id" | "account_name" | "type" | "amount_fx" | "date" | "description">) {
+    setFormOpen(false);
+    setEditingTx(null);
+    setConvertTx({
+      id: tx.id, account_id: tx.account_id, account_name: tx.account_name, type: tx.type,
+      amount_fx: tx.amount_fx, date: tx.date, description: tx.description,
+    });
+  }
+
+  function afterTransferChange(message: string) {
+    setImportMsg(message);
+    refreshAccounts();
+    reload();
+  }
+
+  async function convertBack(id: number) {
+    if (!window.confirm("Convert this transfer back to an expense/income? A transaction that was created for the other side is deleted; an existing one becomes an ordinary transaction again.")) return;
+    setFormOpen(false);
+    setEditingTx(null);
+    try {
+      await convertFromTransfer(id);
+      afterTransferChange("Converted back. Pick a category for it.");
+    } catch (error) {
+      setImportMsg(`Error: ${error instanceof Error ? error.message : "Couldn't convert the transfer back"}`);
+    }
+  }
+
+  // Transfer Matching chip: link both rows (both leave Needs review).
+  async function linkSuggested(tx: { id: number; transfer_suggestion?: TransferSuggestion | null }) {
+    const s = tx.transfer_suggestion;
+    if (!s) return;
+    setReviewBusy(true);
+    try {
+      await linkTransfer(tx.id, s.counterpart_transaction_id);
+      const gone = new Set([tx.id, s.counterpart_transaction_id]);
+      if (reviewOnly) {
+        const removed = txList.filter((item) => gone.has(item.id)).length;
+        setTxList((prev) => prev.filter((item) => !gone.has(item.id)));
+        setTotal((prev) => Math.max(0, prev - removed));
+      } else {
+        reload();
+      }
+      refreshAccounts();
+    } catch (error) {
+      setImportMsg(`Error: ${error instanceof Error ? error.message : "Couldn't link the transfer"}`);
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
+  async function dismissSuggested(tx: { id: number; transfer_suggestion?: TransferSuggestion | null }) {
+    const s = tx.transfer_suggestion;
+    if (!s) return;
+    try {
+      await dismissTransfer(tx.id, s.counterpart_transaction_id);
+      const pair = new Set([tx.id, s.counterpart_transaction_id]);
+      setTxList((prev) => prev.map((item) => (pair.has(item.id) && item.transfer_suggestion &&
+        pair.has(item.transfer_suggestion.counterpart_transaction_id) ? { ...item, transfer_suggestion: null } : item)));
+    } catch (error) {
+      setImportMsg(`Error: ${error instanceof Error ? error.message : "Couldn't dismiss the suggestion"}`);
+    }
+  }
+
   function openEditTransfer(from: Transaction, to: Transaction) {
     if (!from.transfer_group_id) {
       setImportMsg("This legacy transfer is incomplete and cannot be edited safely.");
@@ -675,23 +874,27 @@ export default function Transactions() {
     return { rows, skipped, warnings };
   }
 
-  // Merchant-memory prefill: ask the server which category this household last
-  // used for each imported description, so rows don't all land Uncategorized.
-  // The user still reviews (and can correct) every suggestion in the bulk form
-  // before anything is saved. Best-effort -- on any failure, no suggestions.
-  async function suggestCategoriesFor(descriptions: string[]): Promise<(number | null)[]> {
-    try {
-      const res = await fetch("/api/transactions/suggest-categories", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ descriptions }),
-      });
-      if (!res.ok) return descriptions.map(() => null);
-      const d = (await res.json()) as { suggestions?: (number | null)[] };
-      return Array.isArray(d.suggestions) ? d.suggestions : descriptions.map(() => null);
-    } catch {
-      return descriptions.map(() => null);
-    }
+  // Categorizer prefill for imported rows: a confident prediction fills the
+  // category; otherwise its top guesses become chips on the row. The user
+  // still reviews every row in the bulk form before anything is saved.
+  async function suggestCategoriesFor(rows: { description: string; amount: string; type: "debit" | "credit"; date: string }[], accountId?: string) {
+    const predictions = await suggestMany(rows.map((row) => ({
+      description: row.description,
+      amount_cents: Math.round(Math.abs(Number(row.amount) || 0) * 100),
+      type: row.type,
+      ...(/^\d{4}-\d{2}-\d{2}$/.test(row.date) ? { date: row.date } : {}),
+    })), Number(accountId) || undefined);
+    return predictions.map((p, i) => {
+      const fits = (id: number) => {
+        const c = categories.find((x) => x.id === id);
+        return !!c && fitsType(c, rows[i].type);
+      };
+      const confident = p?.category_id != null && fits(p.category_id) ? p.category_id : null;
+      return {
+        category_id: confident,
+        alternatives: p && confident == null ? p.alternatives.map((a) => a.category_id).filter(fits).slice(0, 3) : [],
+      };
+    });
   }
 
   async function handleCsvImport(e: React.ChangeEvent<HTMLInputElement>, parse: typeof parseFormatACsv) {
@@ -720,11 +923,12 @@ export default function Transactions() {
       const { rows, skipped, warnings } = dedupeAgainstExisting(parsed, defAccId, existing);
       if (skipped > 0) setImportMsg(`${skipped} duplicate${skipped > 1 ? "s" : ""} skipped`);
       if (rows.length === 0) return;
-      const suggestions = await suggestCategoriesFor(rows.map((r) => r.description));
+      const suggestions = await suggestCategoriesFor(rows, defAccId);
       setImportedRows(rows.map((r, i) => ({
         ...r,
         account_id: defAccId,
-        category_id: suggestions[i] ?? null,
+        category_id: suggestions[i]?.category_id ?? null,
+        suggested_category_ids: suggestions[i]?.alternatives ?? [],
         dupe_warning: warnings[i] ?? null,
       })));
       setMultiFormOpen(true);
@@ -1015,6 +1219,12 @@ export default function Transactions() {
                               </TableCell>
                               <TableCell>
                                 <div className="flex items-center gap-0.5 opacity-70 transition-opacity group-hover:opacity-100">
+                                  {from.transfer_group_id && (
+                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground" title="Convert back to expense/income"
+                                      aria-label="Convert transfer back to expense/income" onClick={() => convertBack(from.id)}>
+                                      <Undo2 className="w-3.5 h-3.5" />
+                                    </Button>
+                                  )}
                                   <Button aria-label="Edit transfer" variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditTransfer(from, to)}>
                                     <Pencil className="w-3.5 h-3.5" />
                                   </Button>
@@ -1043,23 +1253,26 @@ export default function Transactions() {
                               {txSign(tx.type)}{USD.format(tx.amount_usd)}
                             </TableCell>
                             <TableCell className="text-sm">
-                              {/* Category is the primary line; the merchant/note (description) is
-                                  a secondary line shown only when the user actually entered one. */}
+                              {/* Category is the primary line ("Uncategorized", muted, when there is
+                                  none: a payee such as "Amazon" must never read as a category);
+                                  the merchant/note (description) is the secondary line. */}
                               <div className="line-clamp-2 break-words">
                                 {catText
                                   ? catText
-                                  : tx.description
-                                    ? tx.description
-                                    : <span className="text-muted-foreground">{t("tx.uncategorized")}</span>}
+                                  : <span className="text-muted-foreground">{t("tx.uncategorized")}</span>}
                               </div>
                               <div className="flex items-center gap-1.5">
-                                {(tx.category_name || isSplitTx(tx)) && tx.description && (
+                                {tx.description && (
                                   <span className="text-xs text-muted-foreground line-clamp-1" title={tx.description}>{tx.description}</span>
                                 )}
                                 <SplitBadge tx={tx} />
                                 <ImportBadges tx={tx} t={t} duplicate={false} />
+                                <WhyCategory tx={tx} />
+                                <TransferChip tx={tx} onLink={linkSuggested} onDismiss={dismissSuggested} disabled={reviewBusy} compact />
                                 <UsuallySplitChip tx={tx} onOpen={() => setSplitTx(tx)} disabled={reviewBusy} compact />
                                 <DuplicateActions tx={tx} t={t} onKeep={keepBoth} onDiscard={discardImport} />
+                                <SuggestionChips tx={tx} suggestions={rowSuggestions.get(tx.id)} categories={categories}
+                                  onPick={setRowCategory} disabled={reviewBusy} compact />
                                 {tx.exclude_from_reports && (
                                   <Badge variant="outline" className="text-[10px] gap-1 text-amber-600 border-amber-300">
                                     <EyeOff className="w-2.5 h-2.5" /> {t("tx.notInReports")}
@@ -1103,12 +1316,36 @@ export default function Transactions() {
                                 </Button>
                                 )}
                                 <div className="flex items-center gap-0.5 opacity-70 transition-opacity group-hover:opacity-100">
+                                  {tx.type !== "transfer" && !isSplitTx(tx) && !tx.pending && (
+                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground"
+                                      title="Convert to transfer…"
+                                      aria-label={`Convert ${tx.description || "transaction"} to a transfer`}
+                                      onClick={() => openConvert(tx)}>
+                                      <ArrowLeftRight className="w-3.5 h-3.5" />
+                                    </Button>
+                                  )}
+                                  {tx.type === "transfer" && tx.transfer_group_id && (
+                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground"
+                                      title="Convert back to expense/income"
+                                      aria-label={`Convert ${tx.description || "transfer"} back to expense/income`}
+                                      onClick={() => convertBack(tx.id)}>
+                                      <Undo2 className="w-3.5 h-3.5" />
+                                    </Button>
+                                  )}
                                   {tx.type !== "transfer" && (
                                     <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground"
                                       title={isSplitTx(tx) ? "Edit split" : "Split"}
                                       aria-label={`${isSplitTx(tx) ? "Edit split of" : "Split"} ${tx.description || "transaction"}`}
                                       onClick={() => setSplitTx(tx)}>
                                       <Split className="w-3.5 h-3.5" />
+                                    </Button>
+                                  )}
+                                  {tx.type !== "transfer" && (
+                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground"
+                                      title="Always categorize like this"
+                                      aria-label={`Always categorize like this: ${tx.description || "transaction"}`}
+                                      onClick={() => startRuleFrom(tx.id)}>
+                                      <Wand2 className="w-3.5 h-3.5" />
                                     </Button>
                                   )}
                                   <Button aria-label="Edit transaction" variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit(tx)}>
@@ -1172,7 +1409,8 @@ export default function Transactions() {
                       const { tx } = row;
                       const catText = categoryText(tx, t("txType.transfer"));
                       const monoLabel = catText || tx.description || t("tx.uncategorized");
-                      const sub = [accountLabel(tx), catText].filter(Boolean).join(" · ");
+                      // The category slot says "Uncategorized" rather than staying empty.
+                      const sub = [accountLabel(tx), catText ?? t("tx.uncategorized")].filter(Boolean).join(" · ");
                       out.push(
                         <div key={`m-${tx.id}`}>
                         <button
@@ -1197,7 +1435,18 @@ export default function Transactions() {
                             {txSign(tx.type)}{USD.format(tx.amount_usd)}
                           </div>
                         </button>
-                        {tx.split_suggestion && !isSplitTx(tx) && tx.type !== "transfer" && (
+                        {tx.transfer_suggestion && !isSplitTx(tx) && tx.type !== "transfer" && (
+                          <div className="px-4 pb-2 pl-[4.25rem]">
+                            <TransferChip tx={tx} onLink={linkSuggested} onDismiss={dismissSuggested} disabled={reviewBusy} />
+                          </div>
+                        )}
+                        {tx.category_id == null && !!rowSuggestions.get(tx.id)?.length && (
+                          <div className="px-4 pb-2 pl-[4.25rem]">
+                            <SuggestionChips tx={tx} suggestions={rowSuggestions.get(tx.id)} categories={categories}
+                              onPick={setRowCategory} disabled={reviewBusy} />
+                          </div>
+                        )}
+                        {tx.split_suggestion && !tx.transfer_suggestion && !isSplitTx(tx) && tx.type !== "transfer" && (
                           <div className="px-4 pb-2 pl-[4.25rem]">
                             <UsuallySplitChip tx={tx} onOpen={() => setSplitTx(tx)} disabled={reviewBusy} />
                           </div>
@@ -1345,6 +1594,41 @@ export default function Transactions() {
         initial={editingTx ?? undefined}
         defaultType={newTxType}
         title={editingTx ? "Edit Transaction" : "Add Transaction"}
+        onConvertToTransfer={editingTx && editingTx.type !== "transfer" && !(editingTx.splits?.length) ? () => openConvert({
+          id: editingTx.id, account_id: editingTx.account_id, account_name: editingTx.account_name ?? null, type: editingTx.type,
+          amount_fx: editingTx.amount_fx, date: editingTx.date, description: editingTx.description,
+        }) : undefined}
+        onConvertFromTransfer={editingTx?.type === "transfer" && editingTx.transfer_group_id ? () => void convertBack(editingTx.id) : undefined}
+        onMakeRule={editingTx ? () => {
+          const id = editingTx.id;
+          setFormOpen(false);
+          setEditingTx(null);
+          void startRuleFrom(id);
+        } : undefined}
+      />
+      <RuleEditor
+        open={ruleDraft !== null}
+        onClose={() => setRuleDraft(null)}
+        initial={ruleDraft}
+        categories={categories}
+        tags={allTags}
+        accounts={accounts}
+        canEdit
+        onSaved={() => setImportMsg("Rule saved on this Mac. Matching transactions will get its category as a suggestion.")}
+        onApplied={(n) => {
+          setImportMsg(n === 0
+            ? "Rule applied. Those transactions already matched it, so nothing changed."
+            : `Rule applied: updated ${n} transaction${n === 1 ? "" : "s"}.`);
+          refreshAccounts();
+          reload();
+        }}
+      />
+      <ConvertTransferDialog
+        open={convertTx !== null}
+        onClose={() => setConvertTx(null)}
+        tx={convertTx}
+        accounts={accounts}
+        onDone={() => { setConvertTx(null); afterTransferChange("Converted to a transfer."); }}
       />
       <MultiTransactionForm
         open={multiFormOpen}
