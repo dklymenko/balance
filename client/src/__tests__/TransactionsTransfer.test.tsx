@@ -131,3 +131,16 @@ describe("Convert to transfer", () => {
     await waitFor(() => expect(posts()).toContainEqual({ url: "/api/transactions/3/convert-from-transfer", body: { category_id: null } }));
   });
 });
+
+describe("Uncategorized rows", () => {
+  it("show Uncategorized as the primary line and the payee as the secondary line", async () => {
+    rows = [row(7, "Amazon", { imported: true })];
+    renderPage();
+    const payee = await screen.findByText("Amazon");
+    const cell = payee.closest("td") as HTMLElement;
+    const [primary, secondary] = Array.from(cell.children) as HTMLElement[];
+    expect(primary).toHaveTextContent(/^Uncategorized$/);
+    expect(primary.querySelector(".text-muted-foreground")).not.toBeNull();
+    expect(secondary).toHaveTextContent("Amazon");
+  });
+});

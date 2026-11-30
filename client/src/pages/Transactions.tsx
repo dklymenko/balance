@@ -1120,17 +1120,16 @@ export default function Transactions() {
                               {txSign(tx.type)}{USD.format(tx.amount_usd)}
                             </TableCell>
                             <TableCell className="text-sm">
-                              {/* Category is the primary line; the merchant/note (description) is
-                                  a secondary line shown only when the user actually entered one. */}
+                              {/* Category is the primary line ("Uncategorized", muted, when there is
+                                  none: a payee such as "Amazon" must never read as a category);
+                                  the merchant/note (description) is the secondary line. */}
                               <div className="line-clamp-2 break-words">
                                 {catText
                                   ? catText
-                                  : tx.description
-                                    ? tx.description
-                                    : <span className="text-muted-foreground">{t("tx.uncategorized")}</span>}
+                                  : <span className="text-muted-foreground">{t("tx.uncategorized")}</span>}
                               </div>
                               <div className="flex items-center gap-1.5">
-                                {(tx.category_name || isSplitTx(tx)) && tx.description && (
+                                {tx.description && (
                                   <span className="text-xs text-muted-foreground line-clamp-1" title={tx.description}>{tx.description}</span>
                                 )}
                                 <SplitBadge tx={tx} />
@@ -1266,7 +1265,8 @@ export default function Transactions() {
                       const { tx } = row;
                       const catText = categoryText(tx, t("txType.transfer"));
                       const monoLabel = catText || tx.description || t("tx.uncategorized");
-                      const sub = [accountLabel(tx), catText].filter(Boolean).join(" · ");
+                      // The category slot says "Uncategorized" rather than staying empty.
+                      const sub = [accountLabel(tx), catText ?? t("tx.uncategorized")].filter(Boolean).join(" · ");
                       out.push(
                         <div key={`m-${tx.id}`}>
                         <button
