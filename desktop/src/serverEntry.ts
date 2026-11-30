@@ -15,6 +15,7 @@ import {
 } from "@balance/sync-client";
 import { buildOpsForChange, type LedgerChange } from "./syncOps";
 import { LOCAL_ONLY_SYNC_ENDPOINT } from "./config";
+import { resyncOnceAfterUpgrade } from "./resyncOnce";
 
 // Entry point forked as an Electron utilityProcess in BOTH modes. It boots
 // the embedded @balance/server package (migrations, HTTP app, backups) and
@@ -101,6 +102,9 @@ async function main(): Promise<void> {
 
   if (recoverInterruptedEnrollment(syncDb)) {
     console.warn("[sync] recovered an interrupted enrollment; local data was left unchanged");
+  }
+  if (resyncOnceAfterUpgrade(syncDb)) {
+    console.warn("[sync] upgrade: re-downloading the household from Cloud once to fill in new fields");
   }
 
   let currentToken: string | null = process.env.BALANCE_SYNC_TOKEN || null;
