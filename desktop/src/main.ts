@@ -1,5 +1,5 @@
 import {
-  app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, safeStorage,
+  app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, safeStorage, screen,
   protocol, session, shell, systemPreferences,
 } from "electron";
 import path from "node:path";
@@ -35,7 +35,7 @@ import {
   loadUrlWithRetry,
 } from "./navigation";
 import { secureStorageCodec, unwrapSecret, wrapSecret } from "./secureStorage";
-import { shouldRestoreMainWindow } from "./windowLifecycle";
+import { mainWindowSize, shouldRestoreMainWindow } from "./windowLifecycle";
 import { protocolClientArgs, shouldReuseSyncToken } from "./cloudAuth";
 import { parseSampleDataFlag, requestSampleData } from "./sampleDataFlag";
 
@@ -154,8 +154,7 @@ function createMainWindow(): void {
   }
 
   const win = new BrowserWindow({
-    width: 1440,
-    height: 960,
+    ...mainWindowSize(screen.getPrimaryDisplay().workAreaSize),
     title: "Balance",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
