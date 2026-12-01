@@ -37,7 +37,9 @@ The following actions use the network only when you explicitly request them:
   matching bank-imported Amazon charges, which starts only when you click
   Match now on the Transactions page; the item summary you confirm becomes the
   transaction's description, together with any category you pick, and syncs
-  like any other edit. Its dedicated
+  like any other edit. Whole Foods orders found in that run also have their
+  order details page read in the same window; the parsed items stay on this
+  Mac, and only the split you confirm syncs. Its dedicated
   session persists on this Mac so you do not need to sign in on every launch.
   Cookie values are encrypted using macOS Keychain-backed protection and are
   never synced to Balance Cloud. Settings > Amazon sign-in can remove the

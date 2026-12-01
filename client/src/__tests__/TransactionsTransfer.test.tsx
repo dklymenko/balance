@@ -91,7 +91,10 @@ describe("Convert to transfer", () => {
     candidates = [row(20, "AMAZON REFUND", { account_id: 3, account_name: "Amazon balance", type: "credit", date: "2026-11-22" })];
     renderPage();
     await screen.findByText("AMAZON MKTPLACE");
-    fireEvent.click(within(rowOf("AMAZON MKTPLACE")).getByRole("button", { name: "Convert AMAZON MKTPLACE to a transfer" }));
+    // Convert to transfer lives in the row's ⋯ menu, not as its own row icon.
+    expect(within(rowOf("AMAZON MKTPLACE")).queryByRole("button", { name: /to a transfer/ })).not.toBeInTheDocument();
+    fireEvent.click(within(rowOf("AMAZON MKTPLACE")).getByRole("button", { name: "More actions for AMAZON MKTPLACE" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Convert AMAZON MKTPLACE to a transfer" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.change(within(dialog).getByLabelText("Other account"), { target: { value: "3" } });
     expect(within(dialog).getByLabelText("Resulting transfer")).toHaveTextContent("$42.10 from Sapphire Card → Amazon balance");
@@ -127,7 +130,8 @@ describe("Convert to transfer", () => {
   it("converts a transfer back to expense/income", async () => {
     renderPage();
     await screen.findByText("AMAZON MKTPLACE");
-    fireEvent.click(screen.getByRole("button", { name: "Convert transfer back to expense/income" }));
+    fireEvent.click(screen.getByRole("button", { name: "More actions for Card payment" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Convert transfer back to expense/income" }));
     await waitFor(() => expect(posts()).toContainEqual({ url: "/api/transactions/3/convert-from-transfer", body: { category_id: null } }));
   });
 });

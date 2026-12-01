@@ -6,6 +6,10 @@ export interface AmazonOrder {
   order_date: string; // YYYY-MM-DD
   amount_usd: number;
   items: string[];
+  // The list card says "Whole Foods Market" (an in-store or pickup order).
+  whole_foods?: boolean;
+  // Rendered text of that order's details page, all items expanded.
+  wholefoods_text?: string;
 }
 
 export interface ScrapeWindow {

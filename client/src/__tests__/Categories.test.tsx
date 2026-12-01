@@ -67,3 +67,58 @@ describe("Categories accessibility", () => {
     expect(screen.getByRole("dialog", { name: "Add Category" })).toBeInTheDocument();
   });
 });
+
+describe("Categories rename", () => {
+  const cats = [
+    { id: 1, name: "Food", parent_id: null, kind: "expense" },
+    { id: 2, name: "Cafe", parent_id: 1, kind: "expense" },
+    { id: 3, name: "Groceries", parent_id: 1, kind: "expense" },
+  ];
+
+  function stub(onPatch: (url: string, body: unknown) => { ok: boolean; status: number; json: () => Promise<unknown> }) {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "PATCH") return onPatch(url, JSON.parse(String(init.body)));
+      if (url === "/api/categories") return { ok: true, status: 200, json: async () => cats };
+      return { ok: true, status: 200, json: async () => [] };
+    });
+    vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
+    return fetchMock;
+  }
+
+  it("renames a top-level category through PATCH", async () => {
+    const fetchMock = stub(() => ({ ok: true, status: 200, json: async () => ({}) }));
+    render(<Categories />);
+    fireEvent.click(await screen.findByRole("button", { name: "Rename category Food" }));
+    const input = screen.getByLabelText("Name");
+    expect(input).toHaveValue("Food");
+    fireEvent.change(input, { target: { value: " Food & Drink " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/categories/1", expect.objectContaining({
+      method: "PATCH", body: JSON.stringify({ name: "Food & Drink" }),
+    })));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("blocks a name a sibling sub-category already has, without calling the server", async () => {
+    const fetchMock = stub(() => ({ ok: true, status: 200, json: async () => ({}) }));
+    render(<Categories />);
+    fireEvent.click(await screen.findByText("Food"));
+    fireEvent.click(await screen.findByRole("button", { name: "Rename category Cafe" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "groceries" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent('A category named "Groceries" already exists here.');
+    expect(fetchMock.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === "PATCH")).toBe(false);
+    expect(screen.getByLabelText("Name")).toHaveAttribute("maxLength", "200");
+  });
+
+  it("shows the server's message when the rename fails", async () => {
+    stub(() => ({ ok: false, status: 409, json: async () => ({ error: "Synthetic rename conflict" }) }));
+    render(<Categories />);
+    fireEvent.click(await screen.findByRole("button", { name: "Rename category Food" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Meals" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Synthetic rename conflict");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+});

@@ -60,6 +60,7 @@ const patchOf = (id: number) => calls.find((c) => c.url === `/api/transactions/$
 describe("Transactions -- Split Transactions", () => {
   it("splits a row from its actions and saves the parts through PATCH", async () => {
     render(<MemoryRouter><Transactions /></MemoryRouter>);
+    await userEvent.click(await screen.findByRole("button", { name: "More actions for Target" }));
     await userEvent.click(await screen.findByRole("button", { name: "Split Target" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByRole("heading", { name: "Split transaction" })).toBeInTheDocument();
@@ -78,6 +79,7 @@ describe("Transactions -- Split Transactions", () => {
 
   it("unsplits an existing split to the largest part's category", async () => {
     render(<MemoryRouter><Transactions /></MemoryRouter>);
+    await userEvent.click(await screen.findByRole("button", { name: "More actions for Walmart" }));
     await userEvent.click(await screen.findByRole("button", { name: "Edit split of Walmart" }));
     const dialog = await screen.findByRole("dialog");
     await userEvent.click(within(dialog).getByRole("button", { name: "Unsplit" }));

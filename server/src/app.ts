@@ -9,6 +9,7 @@ import { createCategoriesRouter } from "./routes/categories.js";
 import { createTagsRouter } from "./routes/tags.js";
 import { createReportsRouter } from "./routes/reports.js";
 import { createImportsRouter } from "./routes/imports.js";
+import { createWholeFoodsRouter } from "./routes/wholeFoods.js";
 import { createDataRouter } from "./routes/data.js";
 import { createInsightsRouter } from "./routes/insights.js";
 import { createSettingsRouter, getSetting } from "./routes/settings.js";
@@ -146,6 +147,7 @@ export function createApp(
   app.use("/api/categories", createCategoriesRouter(db));
   app.use("/api/tags", createTagsRouter(db));
   app.use("/api/reports", createReportsRouter(db));
+  app.use("/api/imports/wholefoods", createWholeFoodsRouter(db));
   app.use("/api/imports", createImportsRouter(db, amazonScrapeFn, readSettings));
   app.use("/api/data", createDataRouter(db));
   app.use("/api/insights", createInsightsRouter(db));

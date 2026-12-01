@@ -16,6 +16,7 @@ const extractOrdersInPage = (SEL: { orderCard: string }): {
   order_date: string;
   amount_usd: number;
   items: string[];
+  whole_foods: boolean;
 }[] => {
   const clean = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, " ").trim();
 
@@ -36,7 +37,7 @@ const extractOrdersInPage = (SEL: { orderCard: string }): {
     return m ? parseFloat(m[1]) : null;
   };
 
-  const out: { amazon_order_id: string | null; order_date: string; amount_usd: number; items: string[] }[] = [];
+  const out: { amazon_order_id: string | null; order_date: string; amount_usd: number; items: string[]; whole_foods: boolean }[] = [];
   for (const card of Array.from(document.querySelectorAll(SEL.orderCard))) {
     const headerText = clean((card.querySelector(".order-info, .a-box-group .a-color-secondary") as HTMLElement | null)?.innerText);
     const dateText = clean((card.querySelector(".a-column.a-span3 .a-size-base, .order-info .a-row:nth-child(1) .a-column:nth-child(1) .a-size-base") as HTMLElement | null)?.innerText) || headerText;
@@ -62,6 +63,7 @@ const extractOrdersInPage = (SEL: { orderCard: string }): {
       order_date: orderDate,
       amount_usd: amount,
       items: items.slice(0, 8),
+      whole_foods: /Whole Foods Market/i.test(clean((card as HTMLElement).innerText)),
     });
   }
   return out;

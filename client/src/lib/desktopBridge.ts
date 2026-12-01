@@ -8,6 +8,10 @@ export interface DesktopAmazonOrder {
   order_date: string; // YYYY-MM-DD
   amount_usd: number;
   items: string[];
+  // Desktop: the card says Whole Foods Market, and the text of its details
+  // page (every item expanded) for the Whole Foods split.
+  whole_foods?: boolean;
+  wholefoods_text?: string;
 }
 
 export interface ScrapeWindow {
