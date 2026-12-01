@@ -48,10 +48,9 @@ import {
 } from "@/components/TransactionMarkers";
 import SplitDialog, { type SplitTarget } from "@/components/SplitDialog";
 import { removeSplit, saveSplit, type SplitPart, type SplitPartInput, type SplitSuggestion } from "@/lib/splits";
-import ConvertTransferDialog from "@/components/ConvertTransferDialog";
 import RuleEditor, { type RuleDraft } from "@/components/RuleEditor";
 import { draftRuleFromTransaction, sourceHint, suggestMany, type Alternative } from "@/lib/categorization";
-import { convertFromTransfer, dismissTransfer, linkTransfer, type ConvertSource, type TransferSuggestion } from "@/lib/transfers";
+import { convertFromTransfer, convertToTransfer, dismissTransfer, linkTransfer, type TransferSuggestion } from "@/lib/transfers";
 
 interface FullAccount extends Account {
   balance: number;
@@ -251,10 +250,10 @@ export default function Transactions() {
   const [pendingAmazonOpen, setPendingAmazonOpen] = useState(false);
   const [importedRows, setImportedRows] = useState<InitialBulkRow[]>([]);
   const [editingTx, setEditingTx] = useState<InitialTransaction | null>(null);
+  // The edit dialog opened from "Convert to transfer…": Type starts on Transfer.
+  const [editAsTransfer, setEditAsTransfer] = useState(false);
   // Split dialog: the row being split (a snapshot) and its suggestion.
   const [splitTx, setSplitTx] = useState<Transaction | null>(null);
-  // Convert to transfer dialog: the row being converted (a snapshot).
-  const [convertTx, setConvertTx] = useState<ConvertSource | null>(null);
   // Suggestion chips for uncategorized rows, by transaction id.
   const [rowSuggestions, setRowSuggestions] = useState<Map<number, Alternative[]>>(new Map());
   const [ruleDraft, setRuleDraft] = useState<RuleDraft | null>(null);
@@ -517,8 +516,9 @@ export default function Transactions() {
     }), "failed to save labels");
   }
 
-  async function handleSave(data: TransactionPayload, tagIds: number[]) {
-   try {
+  // Writes the add/edit form's transaction (and its labels); the callers
+  // close the form and refresh.
+  async function saveTransaction(data: TransactionPayload, tagIds: number[]) {
     if (editingTx?.type === "transfer" && editingTx.transfer_group_id && data.to_account_id) {
       await requireOk(await fetch(`/api/transactions/transfer/${encodeURIComponent(editingTx.transfer_group_id)}`, {
         method: "PATCH",
@@ -561,8 +561,18 @@ export default function Transactions() {
         await putTags(created.id, tagIds);
       }
     }
+  }
+
+  function closeForm() {
     setFormOpen(false);
     setEditingTx(null);
+    setEditAsTransfer(false);
+  }
+
+  async function handleSave(data: TransactionPayload, tagIds: number[]) {
+   try {
+    await saveTransaction(data, tagIds);
+    closeForm();
     refreshAccounts();
     reload();
    } catch (error) {
@@ -592,11 +602,13 @@ export default function Transactions() {
 
   function openAdd(type: "debit" | "credit" | "transfer") {
     setEditingTx(null);
+    setEditAsTransfer(false);
     setNewTxType(type);
     setFormOpen(true);
   }
 
-  function openEdit(tx: Transaction) {
+  function openEdit(tx: Transaction, asTransfer = false) {
+    setEditAsTransfer(asTransfer);
     setEditingTx({
       id: tx.id,
       account_id: tx.account_id,
@@ -606,9 +618,12 @@ export default function Transactions() {
       amount_fx: tx.amount_fx,
       exchange_rate: tx.exchange_rate,
       type: tx.type,
+      ...(tx.type === "transfer" && tx.transfer_group_id
+        ? { transfer_group_id: tx.transfer_group_id, transfer_direction: tx.transfer_direction ?? null } : {}),
       exclude_from_reports: tx.exclude_from_reports,
       tag_ids: tx.tags.map((t) => t.id),
       imported: tx.imported === true,
+      pending: tx.pending === true,
       account_name: tx.account_name,
       splits: tx.splits ?? [],
       split_suggestion: tx.split_suggestion?.category_ids ?? null,
@@ -745,27 +760,44 @@ export default function Transactions() {
     }
   }
 
-  // Convert to Transfer, from the row actions or the edit form. Every change
-  // goes through the ledger, so on a Synced Desktop the legs sync to Cloud.
-  function openConvert(tx: Pick<Transaction, "id" | "account_id" | "account_name" | "type" | "amount_fx" | "date" | "description">) {
-    setFormOpen(false);
-    setEditingTx(null);
-    setConvertTx({
-      id: tx.id, account_id: tx.account_id, account_name: tx.account_name, type: tx.type,
-      amount_fx: tx.amount_fx, date: tx.date, description: tx.description,
-    });
-  }
-
   function afterTransferChange(message: string) {
     setImportMsg(message);
     refreshAccounts();
     reload();
   }
 
+  // Convert to Transfer, from Transfer in the edit form's Type (the row
+  // menu's "Convert to transfer…" opens the form with it chosen). The edits
+  // are saved first, then the row becomes a transfer leg. Every change goes
+  // through the ledger, so on a Synced Desktop the legs sync to Cloud.
+  // Errors stay in the form.
+  async function saveAsTransfer(data: TransactionPayload, tagIds: number[], counterpartAccountId: number, counterpartTransactionId: number | null) {
+    if (!editingTx) return;
+    const id = editingTx.id;
+    let saved = false;
+    try {
+      await saveTransaction(data, tagIds);
+      saved = true;
+      await convertToTransfer(id, counterpartAccountId, counterpartTransactionId);
+    } catch (error) {
+      if (saved) { refreshAccounts(); reload(); }
+      throw error;
+    }
+    closeForm();
+    afterTransferChange("Converted to a transfer.");
+  }
+
+  // Expense/Income in a transfer's edit form: the opened leg goes back.
+  async function saveAsOrdinary() {
+    if (!editingTx) return;
+    await convertFromTransfer(editingTx.id);
+    closeForm();
+    afterTransferChange("Converted back. Pick a category for it.");
+  }
+
   async function convertBack(id: number) {
     if (!window.confirm("Convert this transfer back to an expense/income? A transaction that was created for the other side is deleted; an existing one becomes an ordinary transaction again.")) return;
-    setFormOpen(false);
-    setEditingTx(null);
+    closeForm();
     try {
       await convertFromTransfer(id);
       afterTransferChange("Converted back. Pick a category for it.");
@@ -815,11 +847,13 @@ export default function Transactions() {
       setImportMsg("This legacy transfer is incomplete and cannot be edited safely.");
       return;
     }
+    setEditAsTransfer(false);
     setEditingTx({
       id: from.id,
       account_id: from.account_id,
       to_account_id: to.account_id,
       transfer_group_id: from.transfer_group_id,
+      transfer_direction: from.transfer_direction ?? null,
       category_id: null,
       date: from.date,
       description: from.description,
@@ -1399,7 +1433,7 @@ export default function Transactions() {
                           ] : []),
                           ...(tx.type !== "transfer" && !isSplitTx(tx) && !tx.pending ? [
                             { label: "Convert to transfer…", ariaLabel: `Convert ${tx.description || "transaction"} to a transfer`,
-                              icon: <ArrowLeftRight />, onSelect: () => openConvert(tx) },
+                              icon: <ArrowLeftRight />, onSelect: () => openEdit(tx, true) },
                           ] : []),
                           ...(tx.type === "transfer" && tx.transfer_group_id ? [
                             { label: "Convert back to expense/income", ariaLabel: `Convert ${tx.description || "transfer"} back to expense/income`,
@@ -1753,7 +1787,7 @@ export default function Transactions() {
       />
       <TransactionForm
         open={formOpen}
-        onClose={() => { setFormOpen(false); setEditingTx(null); }}
+        onClose={closeForm}
         onSave={handleSave}
         accounts={accounts}
         categories={categories}
@@ -1763,15 +1797,12 @@ export default function Transactions() {
         initial={editingTx ?? undefined}
         defaultType={newTxType}
         title={editingTx ? "Edit Transaction" : "Add Transaction"}
-        onConvertToTransfer={editingTx && editingTx.type !== "transfer" && !(editingTx.splits?.length) ? () => openConvert({
-          id: editingTx.id, account_id: editingTx.account_id, account_name: editingTx.account_name ?? null, type: editingTx.type,
-          amount_fx: editingTx.amount_fx, date: editingTx.date, description: editingTx.description,
-        }) : undefined}
-        onConvertFromTransfer={editingTx?.type === "transfer" && editingTx.transfer_group_id ? () => void convertBack(editingTx.id) : undefined}
+        onSaveAsTransfer={saveAsTransfer}
+        onConvertBack={saveAsOrdinary}
+        startAsTransfer={editAsTransfer}
         onMakeRule={editingTx ? () => {
           const id = editingTx.id;
-          setFormOpen(false);
-          setEditingTx(null);
+          closeForm();
           void startRuleFrom(id);
         } : undefined}
       />
@@ -1791,13 +1822,6 @@ export default function Transactions() {
           refreshAccounts();
           reload();
         }}
-      />
-      <ConvertTransferDialog
-        open={convertTx !== null}
-        onClose={() => setConvertTx(null)}
-        tx={convertTx}
-        accounts={accounts}
-        onDone={() => { setConvertTx(null); afterTransferChange("Converted to a transfer."); }}
       />
       <MultiTransactionForm
         open={multiFormOpen}
