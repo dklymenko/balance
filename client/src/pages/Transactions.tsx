@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, ChevronDown, EyeOff, Pencil, Plus, Search, SlidersHorizontal, Sparkles, Split, Trash2, Undo2, Upload, Wallet, Wand2, X } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronDown, EyeOff, Inbox, Pencil, Plus, Search, ShoppingBag, SlidersHorizontal, Sparkles, Split, Trash2, Undo2, Upload, Wallet, Wand2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge, badgeVariants } from "@/components/ui/badge";
@@ -113,6 +113,8 @@ const USD = new Intl.NumberFormat("en-US", {
 // next page each time the bottom sentinel scrolls into view. Keeps the page fast
 // with thousands of transactions (loading the whole ledger froze the page for seconds).
 const PAGE_SIZE = 100;
+// Above this many rows, "Approve all" asks first.
+const APPROVE_ALL_CONFIRM_OVER = 20;
 const MAX_CSV_FILE_BYTES = 10 * 1024 * 1024;
 
 async function requireOk(response: Response, fallback: string): Promise<Response> {
@@ -230,6 +232,12 @@ export default function Transactions() {
   const [filterRecent, setFilterRecent] = useState(false);
   const [reviewOnly, setReviewOnly] = useState(false);
   const [reviewBusy, setReviewBusy] = useState(false);
+  // Review bar: rows needing review, household-wide, and the rows picked for
+  // "Approve selected" in the Needs review view.
+  const [reviewCount, setReviewCount] = useState(0);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  // Bumped by "Match Amazon orders" to run the Amazon/Whole Foods match.
+  const [amazonMatchRequest, setAmazonMatchRequest] = useState(0);
   const [filterOpen, setFilterOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [formOpen, setFormOpen] = useState(false);
@@ -393,7 +401,28 @@ export default function Transactions() {
       }
     }
   }
-  const reload = () => loadPage(true);
+  const reload = () => { void refreshReviewCount(); return loadPage(true); };
+
+  // How many rows need review, household-wide (the review bar's count).
+  async function refreshReviewCount() {
+    try {
+      const r = await fetch("/api/transactions?needs_review=1&limit=0");
+      if (!r.ok) return;
+      const d = await r.json();
+      if (Number.isSafeInteger(d?.total)) setReviewCount(d.total);
+    } catch { /* the bar keeps its last count */ }
+  }
+  useEffect(() => { void refreshReviewCount(); }, []);
+  // A new view starts with nothing selected.
+  useEffect(() => { setSelectedIds(new Set()); }, [reviewOnly]);
+
+  function toggleSelected(id: number) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  }
 
   // Refetch from page 0 whenever the filters change (debounced so typing in the
   // amount inputs doesn't fire a request per keystroke). Also does the first load.
@@ -828,11 +857,41 @@ export default function Transactions() {
       } else {
         setTxList((prev) => prev.map((t) => (t.id === tx.id ? { ...t, needs_review: false } : t)));
       }
+      setSelectedIds((prev) => { const next = new Set(prev); next.delete(tx.id); return next; });
+      void refreshReviewCount();
     } catch (error) {
       setImportMsg(`Error: ${error instanceof Error ? error.message : "Couldn't approve the transaction."}`);
     } finally {
       setReviewBusy(false);
     }
+  }
+
+  // Approve many rows at once: the picked ones, or every row needing review.
+  // Each change syncs to Balance Cloud on a Synced Desktop.
+  async function approveMany(body: { ids: number[] } | { all: true }, fallback: string) {
+    setReviewBusy(true);
+    try {
+      const r = await requireOk(await fetch("/api/transactions/review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }), fallback);
+      const d = await r.json().catch(() => ({}));
+      const n = Number.isInteger(d?.reviewed) ? d.reviewed : 0;
+      setImportMsg(`Approved ${n} transaction${n === 1 ? "" : "s"}.`);
+      setSelectedIds(new Set());
+      void reload();
+    } catch (error) {
+      setImportMsg(`Error: ${error instanceof Error ? error.message : fallback}`);
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
+  function approveAll() {
+    if (reviewCount > APPROVE_ALL_CONFIRM_OVER &&
+      !window.confirm(`Approve all ${reviewCount} transactions that need review?`)) return;
+    void approveMany({ all: true }, "Couldn't approve the transactions.");
   }
 
   async function handleDelete(ids: number[]) {
@@ -1101,6 +1160,49 @@ export default function Transactions() {
           </Button>
         </div>
 
+        {/* Review bar: [Needs review N | ✓ Approve all] on the left, Approve
+            selected, the explanation, and (Desktop) Match Amazon orders. */}
+        {(reviewCount > 0 || reviewOnly || desktopBridge) && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+            {(reviewCount > 0 || reviewOnly) && (
+              <div role="group" aria-label="Review" className="inline-flex shrink-0 items-center">
+                <Button size="sm" variant={reviewOnly ? "default" : "outline"} aria-pressed={reviewOnly}
+                  className={cn(reviewOnly && "rounded-r-none")}
+                  onClick={() => setReviewOnly((v) => !v)}>
+                  <Inbox className="w-4 h-4 mr-1" /> {t("tx.needsReview")}
+                  <span className={cn(
+                    "ml-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[10px] font-semibold",
+                    reviewOnly ? "bg-primary-foreground text-primary" : "bg-primary text-primary-foreground",
+                  )}>
+                    {reviewCount}
+                  </span>
+                </Button>
+                {reviewOnly && (
+                  <Button size="sm" className="rounded-l-none border-l border-primary-foreground/30"
+                    disabled={reviewBusy || reviewCount === 0} onClick={approveAll}>
+                    <Check className="w-4 h-4 mr-1" /> Approve all
+                  </Button>
+                )}
+              </div>
+            )}
+            {reviewOnly && !isCompact && selectedIds.size > 0 && (
+              <Button size="sm" variant="outline" className="shrink-0" disabled={reviewBusy}
+                onClick={() => void approveMany({ ids: [...selectedIds] }, "Couldn't approve the selected transactions.")}>
+                Approve selected ({selectedIds.size})
+              </Button>
+            )}
+            {(reviewCount > 0 || reviewOnly) && (
+              <span className="hidden min-w-0 flex-1 text-xs text-muted-foreground sm:inline">Imported from your bank and not yet approved. Already counted in balances and reports.</span>
+            )}
+            {desktopBridge && (
+              <Button size="sm" variant="outline" className="ml-auto shrink-0"
+                onClick={() => setAmazonMatchRequest((n) => n + 1)}>
+                <ShoppingBag className="w-4 h-4 mr-1" /> Match Amazon orders
+              </Button>
+            )}
+          </div>
+        )}
+
         </div>
       </div>
 
@@ -1122,7 +1224,8 @@ export default function Transactions() {
           <EncryptionPrompt hasLedgerData={accounts.length > 0 && total > 0} />
         )}
         {/* Desktop-only: offers to match bank-imported Amazon charges to orders. */}
-        <AmazonImportBanner categories={categories} onUpdated={() => { refreshAccounts(); reload(); }} />
+        <AmazonImportBanner categories={categories} matchRequest={amazonMatchRequest}
+          onUpdated={() => { refreshAccounts(); reload(); }} />
         {importMsg && (
           <div role={importMsg.startsWith("Error") ? "alert" : "status"} className={cn(
             "mb-3 flex items-start justify-between gap-3 rounded-lg border px-3 py-2 text-sm",
@@ -1184,6 +1287,17 @@ export default function Transactions() {
                   <Table className="[&_td]:px-2.5 [&_th]:px-2.5">
                     <TableHeader>
                       <TableRow>
+                        {reviewOnly && (() => {
+                          const selectable = txList.filter((tx) => tx.needs_review);
+                          const all = selectable.length > 0 && selectable.every((tx) => selectedIds.has(tx.id));
+                          return (
+                            <TableHead className="w-8 pr-0">
+                              <input type="checkbox" className="h-4 w-4 align-middle" aria-label="Select all shown"
+                                checked={all}
+                                onChange={() => setSelectedIds(all ? new Set() : new Set(selectable.map((tx) => tx.id)))} />
+                            </TableHead>
+                          );
+                        })()}
                         <TableHead className="whitespace-nowrap">{t("tx.col.date")}</TableHead>
                         <TableHead className="text-right whitespace-nowrap">{t("tx.col.amount")}</TableHead>
                         <TableHead className="w-[45%]">{t("tx.col.category")}</TableHead>
@@ -1199,6 +1313,7 @@ export default function Transactions() {
                           const { from, to } = row;
                           return (
                             <TableRow key={`pair-${from.id}`} className="group">
+                              {reviewOnly && <TableCell className="w-8 pr-0" />}
                               <TableCell className="text-sm tabular-nums text-muted-foreground whitespace-nowrap">
                                 {formatDate(from.date)}
                               </TableCell>
@@ -1238,6 +1353,15 @@ export default function Transactions() {
                         const catText = categoryText(tx, t("txType.transfer"));
                         return (
                           <TableRow key={tx.id} className={cn("group", tx.exclude_from_reports && "opacity-60")}>
+                            {reviewOnly && (
+                              <TableCell className="w-8 pr-0">
+                                {tx.needs_review && (
+                                  <input type="checkbox" className="h-4 w-4 align-middle"
+                                    aria-label={`Select ${tx.description || "transaction"}`}
+                                    checked={selectedIds.has(tx.id)} onChange={() => toggleSelected(tx.id)} />
+                                )}
+                              </TableCell>
+                            )}
                             <TableCell className="text-sm tabular-nums text-muted-foreground whitespace-nowrap">
                               {formatDate(tx.date)}
                             </TableCell>
