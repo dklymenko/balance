@@ -37,6 +37,8 @@ import { categoryColor } from "@/lib/categoryColors";
 import { rankCategoryMatches } from "@/lib/categorySearch";
 import SplitDialog, { type SplitTarget } from "@/components/SplitDialog";
 import { toCents, type SplitPart, type SplitPartInput } from "@/lib/splits";
+import TransferFields from "@/components/TransferFields";
+import type { ConvertSource } from "@/lib/transfers";
 
 export interface Tag {
   id: number;
@@ -110,8 +112,13 @@ export interface InitialTransaction {
   type: "debit" | "credit" | "transfer";
   to_account_id?: number;
   transfer_group_id?: string;
+  // Which way the opened transfer leg moves money: out of its account
+  // (converts back to an expense) or into it (back to income).
+  transfer_direction?: "out" | "in" | null;
   exclude_from_reports?: boolean;
   tag_ids?: number[];
+  // Still pending at the bank: can't become a transfer until it posts.
+  pending?: boolean;
   // Bank-imported: amount, date, type and account come from the bank feed
   // and can't be edited (the server refuses it); the rest stays editable.
   imported?: boolean;
@@ -135,10 +142,16 @@ interface Props {
   title?: string;
   // Preselect the type for a NEW transaction (e.g. from the FAB speed dial).
   defaultType?: "debit" | "credit" | "transfer";
-  // Editing an expense/income: "Convert to transfer…"; editing a transfer:
-  // "Convert back to expense/income".
-  onConvertToTransfer?: () => void;
-  onConvertFromTransfer?: () => void;
+  // Editing an expense/income: Transfer in the Type dropdown. Save stores the
+  // edits (without a category), then converts the row into one leg of a
+  // transfer with the chosen account (linking an existing row, or creating
+  // one when counterpartTransactionId is null).
+  onSaveAsTransfer?: (data: TransactionPayload, tagIds: number[], counterpartAccountId: number, counterpartTransactionId: number | null) => Promise<void>;
+  // Editing a transfer: Expense/Income in the Type dropdown. Save converts
+  // the opened leg back to an ordinary transaction.
+  onConvertBack?: () => Promise<void>;
+  // Editing: open with Transfer already chosen in the Type dropdown.
+  startAsTransfer?: boolean;
   // Editing: "Always categorize like this" (start a rule from this row).
   onMakeRule?: () => void;
 }
@@ -178,10 +191,29 @@ function AccountSelect({ value, onChange, accounts, placeholder, ariaLabel, disa
 
 export default function TransactionForm({
   open, onClose, onSave, accounts, categories, allTags, onCreateTag, defaultAccountId, initial, title, defaultType,
-  onConvertToTransfer, onConvertFromTransfer, onMakeRule,
+  onSaveAsTransfer, onConvertBack, startAsTransfer, onMakeRule,
 }: Props) {
   const isEditing = !!initial;
   const bankOwned = !!initial?.imported;
+  const originalType = initial?.type;
+  const initialSplit = !!initial?.splits?.length;
+  // Editing an ordinary row: Transfer is offered next to its own type (a
+  // bank-imported row keeps Expense/Income locked). Not for a split or
+  // pending row, which the server can't convert.
+  const canBecomeTransfer = isEditing && originalType !== "transfer" && !!onSaveAsTransfer && !initialSplit && !initial?.pending;
+  // Editing a transfer: the type its opened leg goes back to, the same way
+  // the server decides it (money out -> Expense, in -> Income).
+  const backType: "debit" | "credit" | null = isEditing && originalType === "transfer" && !!initial?.transfer_group_id && !!onConvertBack
+    ? (initial?.transfer_direction === "out" ? "debit" : "credit")
+    : null;
+  // What the Type dropdown offers (fewer than two = locked on the current type).
+  const typeOptions: TransactionType[] = (["debit", "credit", "transfer"] as const).filter((t) => {
+    if (!isEditing) return true;
+    if (originalType === "transfer") return backType != null && (t === "transfer" || t === backType);
+    if (t === "transfer") return canBecomeTransfer;
+    return !bankOwned || t === originalType;
+  });
+  const typeLocked = typeOptions.length < 2;
 
   const [accountId, setAccountId] = useState("");
   const [toAccountId, setToAccountId] = useState("");
@@ -205,6 +237,10 @@ export default function TransactionForm({
   const [categoryTouched, setCategoryTouched] = useState(false);
   const [autoCategoryId, setAutoCategoryId] = useState<number | null>(null);
   const [suggested, setSuggested] = useState<Alternative[]>([]);
+  // Transfer chosen on an ordinary row: the other side's account, and the
+  // existing row there to link (null = create a new one).
+  const [otherAccountId, setOtherAccountId] = useState<number | null>(null);
+  const [linkId, setLinkId] = useState<number | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -215,7 +251,7 @@ export default function TransactionForm({
         setDate(initial.date);
         setDescription(initial.description);
         setAmount(String(initial.amount_fx));
-        setType(initial.type);
+        setType(startAsTransfer && canBecomeTransfer ? "transfer" : initial.type);
         setExchangeRate(String(initial.exchange_rate));
         setExcludeFromReports(initial.exclude_from_reports ?? false);
         setTagIds(initial.tag_ids ?? []);
@@ -239,16 +275,29 @@ export default function TransactionForm({
       setCategoryTouched(initial?.category_id != null);
       setAutoCategoryId(null);
       setSuggested([]);
+      setOtherAccountId(null);
+      setLinkId(null);
     }
-  }, [open, initial, defaultAccountId, accounts, defaultType]);
+  }, [open, initial, defaultAccountId, accounts, defaultType, startAsTransfer]); // eslint-disable-line react-hooks/exhaustive-deps -- canBecomeTransfer follows initial
 
-  const isTransfer = type === "transfer";
+  // Transfer chosen on an expense/income being edited.
+  const toTransfer = isEditing && originalType !== "transfer" && type === "transfer";
+  // Expense/Income chosen on a transfer being edited.
+  const backFromTransfer = isEditing && originalType === "transfer" && type !== "transfer";
+  // A transfer's own form: a new one, or editing one that stays a transfer.
+  const isTransfer = type === "transfer" && !toTransfer;
+  // Amount, date and account can't change: owned by the bank, or the row is
+  // only being converted back.
+  const fieldsLocked = bankOwned || backFromTransfer;
   const selectedAccount = accounts.find((a) => a.id === Number(accountId));
-  const isNonUSD = !isTransfer && selectedAccount && selectedAccount.base_currency !== "USD";
+  const isNonUSD = !isTransfer && !backFromTransfer && selectedAccount && selectedAccount.base_currency !== "USD";
+  // Categories follow the row's own type while Transfer is only being
+  // considered, so switching back keeps the category.
+  const categoryType: TransactionType = toTransfer && originalType ? originalType : type;
 
   const compatibleCategories = useMemo(
-    () => categories.filter(category => categoryMatchesType(category, type)),
-    [categories, type],
+    () => categories.filter(category => categoryMatchesType(category, categoryType)),
+    [categories, categoryType],
   );
   const compatibleCategoryIds = useMemo(
     () => new Set(compatibleCategories.map(category => category.id)),
@@ -309,7 +358,7 @@ export default function TransactionForm({
     : null;
   const amountValid = amountValue !== null && amountValue > 0;
 
-  const isSplit = !isTransfer && !!splits?.length;
+  const isSplit = !isTransfer && !toTransfer && !!splits?.length;
   const splitCents = splits?.reduce((sum, p) => sum + toCents(p.amount), 0) ?? 0;
   const splitTarget = useMemo<SplitTarget | null>(() => (initial ? {
     date, description, type, account_name: selectedAccount?.name ?? initial.account_name ?? null,
@@ -354,7 +403,7 @@ export default function TransactionForm({
     compatibleRef.current = compatibleCategoryIds;
     autoRef.current = autoCategoryId;
   });
-  const suggestKey = open && !isTransfer && !isSplit && amountValid && description.trim().length >= 2
+  const suggestKey = open && type !== "transfer" && !backFromTransfer && !isSplit && amountValid && description.trim().length >= 2
     ? JSON.stringify([description.trim(), Math.round((amountValue ?? 0) * 100), type, accountId, date])
     : null;
   useEffect(() => {
@@ -386,13 +435,40 @@ export default function TransactionForm({
     return () => { clearTimeout(timer); ctrl.abort(); };
   }, [suggestKey, categoryTouched]);
 
-  const canSubmit = !!accountId && amountValid && (
-    !isTransfer || (!!toAccountId && toAccountId !== accountId)
+  const canSubmit = backFromTransfer || (!!accountId && amountValid && (
+    toTransfer ? otherAccountId != null
+      : !isTransfer || (!!toAccountId && toAccountId !== accountId)
+  ));
+
+  // The row as it would be converted: the amount and date as entered.
+  const convertCents = amountValid ? Math.round((amountValue as number) * 100) : null;
+  const convertSource = useMemo<ConvertSource | null>(() => (initial && toTransfer ? {
+    id: initial.id, account_id: initial.account_id, account_name: initial.account_name ?? null,
+    type: initial.type, amount_fx: convertCents != null ? convertCents / 100 : initial.amount_fx,
+    date: date || initial.date, description,
+  } : null), [initial, toTransfer, convertCents, date]); // eslint-disable-line react-hooks/exhaustive-deps -- the description doesn't change the match
+  const transferChoices = useMemo(
+    () => (initial ? selectableAccounts(accounts).filter((a) => a.id !== initial.account_id) : []),
+    [accounts, initial],
   );
+
+  async function convertBack() {
+    if (!onConvertBack) return;
+    setSaveError(null);
+    setSaving(true);
+    try {
+      await onConvertBack();
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Couldn't convert the transfer back. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!canSubmit) return;
+    if (backFromTransfer) { await convertBack(); return; }
     // A split row's parts must add up to its amount: a new amount needs
     // new parts, so open the split to share it out again.
     if (isSplit && splitCents !== toCents(amountValue ?? 0)) {
@@ -404,25 +480,31 @@ export default function TransactionForm({
     setSaving(true);
     const amountFx = amountValue ?? 0;
     const rate = isTransfer ? (selectedAccount?.exchange_rate ?? 1) : Number(exchangeRate);
-    const finalCategoryId = isTransfer || isSplit ? null : categoryId;
+    const finalCategoryId = isTransfer || toTransfer || isSplit ? null : categoryId;
     // Send the split only when this row has (or had) one.
     const splitField = isSplit
       ? { splits: splits!.map((p) => ({ category_id: p.category_id as number, amount: p.amount })) }
       : initial?.splits?.length ? { splits: [] } : {};
+    // Becoming a transfer: the edits are saved as the row's own type first.
+    const payload: TransactionPayload = {
+      account_id: Number(accountId),
+      category_id: finalCategoryId,
+      date,
+      description,
+      amount_fx: amountFx,
+      exchange_rate: rate,
+      amount_usd: amountFx * rate,
+      type: toTransfer && originalType ? originalType : type,
+      to_account_id: isTransfer ? Number(toAccountId) : undefined,
+      exclude_from_reports: isTransfer ? false : excludeFromReports,
+      ...splitField,
+    };
     try {
-      await onSave({
-        account_id: Number(accountId),
-        category_id: finalCategoryId,
-        date,
-        description,
-        amount_fx: amountFx,
-        exchange_rate: rate,
-        amount_usd: amountFx * rate,
-        type,
-        to_account_id: isTransfer ? Number(toAccountId) : undefined,
-        exclude_from_reports: isTransfer ? false : excludeFromReports,
-        ...splitField,
-      }, tagIds);
+      if (toTransfer && onSaveAsTransfer && otherAccountId != null) {
+        await onSaveAsTransfer(payload, tagIds, otherAccountId, linkId);
+      } else {
+        await onSave(payload, tagIds);
+      }
       if (finalCategoryId) pushRecentCategory(finalCategoryId);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "Couldn't save the transaction. Please try again.");
@@ -440,7 +522,7 @@ export default function TransactionForm({
 
     // Keyboard save is deliberately stricter than the button: it only fires for
     // categorized income/expense entries. Transfers have no category field.
-    if (!canSubmit || (categoryId === null && !isSplit) || isTransfer) e.preventDefault();
+    if (!canSubmit || (categoryId === null && !isSplit) || type === "transfer" || backFromTransfer) e.preventDefault();
   }
 
   return (
@@ -471,7 +553,7 @@ export default function TransactionForm({
                 aria-invalid={currencyError || amountFormatError ? true : undefined}
                 aria-describedby={currencyError ? "amount-currency-error" : amountFormatError ? "amount-format-error" : bankOwned ? "bank-owned-hint" : undefined}
                 className="h-12 flex-1 text-2xl font-semibold tabular-nums"
-                disabled={bankOwned}
+                disabled={fieldsLocked}
               />
               {hasOperator(amount) && amountValue !== null && (
                 <span className="shrink-0 text-right text-2xl font-semibold text-muted-foreground tabular-nums">
@@ -481,7 +563,9 @@ export default function TransactionForm({
             </div>
             {bankOwned && (
               <p id="bank-owned-hint" className="text-xs text-muted-foreground">
-                Imported from your bank: amount, date, type and account can't be changed.
+                {canBecomeTransfer
+                  ? "Imported from your bank: amount, date and account can't be changed, and the type can only become Transfer."
+                  : "Imported from your bank: amount, date, type and account can't be changed."}
               </p>
             )}
             {currencyError && (
@@ -511,16 +595,19 @@ export default function TransactionForm({
 
           <div className="space-y-1.5">
             <Label>Type</Label>
-            <Select value={type} onValueChange={(v) => setType(v as TransactionType)} disabled={initial?.type === "transfer" || bankOwned || isSplit}>
+            <Select value={type} onValueChange={(v) => { setType(v as TransactionType); setSaveError(null); }} disabled={typeLocked || isSplit}>
               <SelectTrigger aria-label="Type"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="debit">{txTypeLabel("debit")}</SelectItem>
-                <SelectItem value="credit">{txTypeLabel("credit")}</SelectItem>
-                {(!isEditing || initial?.type === "transfer") && (
-                  <SelectItem value="transfer">{txTypeLabel("transfer")}</SelectItem>
-                )}
+                {(typeLocked ? [type] : typeOptions).map((t) => (
+                  <SelectItem key={t} value={t}>{txTypeLabel(t)}</SelectItem>
+                ))}
               </SelectContent>
             </Select>
+            {backFromTransfer && (
+              <p className="text-xs text-muted-foreground">
+                A transaction created for the other side is deleted; an existing one becomes an ordinary transaction again.
+              </p>
+            )}
           </div>
 
           <div className="space-y-1.5">
@@ -531,9 +618,21 @@ export default function TransactionForm({
               accounts={accounts}
               placeholder="Select account"
               ariaLabel={isTransfer ? "From Account" : "Account"}
-              disabled={bankOwned}
+              disabled={fieldsLocked}
             />
           </div>
+
+          {toTransfer && convertSource && (
+            <TransferFields
+              source={convertSource}
+              accounts={accounts}
+              choices={transferChoices}
+              otherId={otherAccountId}
+              onOtherIdChange={(id) => { setOtherAccountId(id); setSaveError(null); }}
+              linkId={linkId}
+              onLinkIdChange={setLinkId}
+            />
+          )}
 
           {isTransfer && (
             <div className="space-y-1.5">
@@ -569,7 +668,7 @@ export default function TransactionForm({
             </div>
           )}
 
-          {!isTransfer && !isSplit && (
+          {!isTransfer && !toTransfer && !backFromTransfer && !isSplit && (
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
                 <Label>Category</Label>
@@ -725,11 +824,12 @@ export default function TransactionForm({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Merchant or note…"
+              disabled={backFromTransfer}
             />
           </div>
 
           {/* Labels -- styled to match the other input fields (same border/height). */}
-          {!isTransfer && (
+          {!isTransfer && !backFromTransfer && (
             <div className="space-y-1.5">
               <Label>Labels</Label>
               <div className="flex min-h-9 w-full items-center rounded-md border border-input bg-transparent px-3 py-1">
@@ -745,7 +845,7 @@ export default function TransactionForm({
               <button
                 type="button"
                 onClick={() => setDate(localDateStr(0))}
-                disabled={bankOwned}
+                disabled={fieldsLocked}
                 className={cn("h-9 shrink-0 rounded-md border px-2.5 text-xs transition-colors",
                   date === localDateStr(0) ? "border-primary text-primary" : "text-muted-foreground hover:text-foreground")}
               >
@@ -754,7 +854,7 @@ export default function TransactionForm({
               <button
                 type="button"
                 onClick={() => setDate(localDateStr(-1))}
-                disabled={bankOwned}
+                disabled={fieldsLocked}
                 className={cn("h-9 shrink-0 rounded-md border px-2.5 text-xs transition-colors",
                   date === localDateStr(-1) ? "border-primary text-primary" : "text-muted-foreground hover:text-foreground")}
               >
@@ -766,7 +866,7 @@ export default function TransactionForm({
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
                 required
-                disabled={bankOwned}
+                disabled={fieldsLocked}
                 aria-describedby={bankOwned ? "bank-owned-hint" : undefined}
                 className="min-w-0 flex-1"
               />
@@ -779,21 +879,6 @@ export default function TransactionForm({
               Transactions list when advanced features are enabled. */}
 
           {saveError && <p role="alert" className="text-sm text-destructive">{saveError}</p>}
-
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            {isEditing && initial?.type !== "transfer" && onConvertToTransfer && (
-              <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-sm text-primary hover:bg-transparent hover:underline"
-                onClick={onConvertToTransfer}>
-                Convert to transfer…
-              </Button>
-            )}
-            {isEditing && initial?.type === "transfer" && onConvertFromTransfer && (
-              <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-sm text-primary hover:bg-transparent hover:underline"
-                onClick={onConvertFromTransfer}>
-                Convert back to expense/income
-              </Button>
-            )}
-          </div>
 
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>

@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import userEvent from "@testing-library/user-event";
 import Transactions from "@/pages/Transactions";
 
-// Convert to transfer, Convert back and the Transfer Matching chip on the
-// Desktop transactions page. Every action goes through the local server, so
+// Convert to transfer and back (Transfer in the edit dialog's Type, and the
+// row menu) and the Transfer Matching chip on the Desktop transactions page. Every action goes through the local server, so
 // a Synced Desktop syncs the resulting transfer legs.
 
 function row(id: number, description: string, extra: Record<string, unknown> = {}) {
@@ -26,12 +27,14 @@ const ACCOUNTS = [
 
 let rows: ReturnType<typeof row>[] = [];
 let candidates: ReturnType<typeof row>[] = [];
+let failConvert = false;
 const calls: { url: string; init?: RequestInit }[] = [];
 const posts = () => calls.filter((c) => c.init?.method === "POST").map((c) => ({ url: c.url, body: JSON.parse(String(c.init?.body ?? "{}")) }));
 
 beforeEach(() => {
   calls.length = 0;
   candidates = [];
+  failConvert = false;
   rows = [
     row(10, "PAYMENT THANK YOU", {
       type: "credit", amount_fx: 500, amount_usd: 500, needs_review: true, imported: true,
@@ -55,6 +58,8 @@ beforeEach(() => {
     else if (url.startsWith("/api/transactions?")) {
       const p = new URL(url, "http://localhost").searchParams;
       body = p.get("account_ids") && p.get("date_from") ? { rows: candidates, total: candidates.length } : { rows, total: rows.length };
+    } else if (failConvert && url.endsWith("/convert-to-transfer")) {
+      return { ok: false, status: 400, json: async () => ({ error: "Both sides of a transfer can't be in the same account." }) };
     } else if (init?.method === "POST") body = {};
     return { ok: true, status: 200, json: async () => body };
   }) as unknown as typeof fetch);
@@ -87,7 +92,8 @@ describe("Transfer suggestions", () => {
 });
 
 describe("Convert to transfer", () => {
-  it("shows the resulting transfer and offers to link a matching row within a week", async () => {
+  it("opens the edit dialog with Transfer chosen from the row menu, saves the edits and links a matching row", async () => {
+    const user = userEvent.setup();
     candidates = [row(20, "AMAZON REFUND", { account_id: 3, account_name: "Amazon balance", type: "credit", date: "2026-11-22" })];
     renderPage();
     await screen.findByText("AMAZON MKTPLACE");
@@ -95,8 +101,13 @@ describe("Convert to transfer", () => {
     expect(within(rowOf("AMAZON MKTPLACE")).queryByRole("button", { name: /to a transfer/ })).not.toBeInTheDocument();
     fireEvent.click(within(rowOf("AMAZON MKTPLACE")).getByRole("button", { name: "More actions for AMAZON MKTPLACE" }));
     fireEvent.click(await screen.findByRole("button", { name: "Convert AMAZON MKTPLACE to a transfer" }));
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.change(within(dialog).getByLabelText("Other account"), { target: { value: "3" } });
+    const dialog = await screen.findByRole("dialog", { name: "Edit Transaction" });
+    expect(within(dialog).getByRole("combobox", { name: "Type" })).toHaveTextContent("Transfer");
+    expect(within(dialog).queryByRole("combobox", { name: "Category" })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
+
+    await user.click(within(dialog).getByRole("combobox", { name: "To account" }));
+    await user.click(await screen.findByRole("option", { name: "Amazon balance" }));
     expect(within(dialog).getByLabelText("Resulting transfer")).toHaveTextContent("$42.10 from Sapphire Card → Amazon balance");
     const linkRadio = await within(dialog).findByRole("radio", { name: /Link with this existing transaction/ });
     expect(linkRadio).toBeChecked();
@@ -105,29 +116,71 @@ describe("Convert to transfer", () => {
     expect(lookup).toContain("date_from=2026-11-13");
     expect(lookup).toContain("date_to=2026-11-27");
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Convert to transfer" }));
+    await user.clear(within(dialog).getByLabelText("Description"));
+    await user.type(within(dialog).getByLabelText("Description"), "Gift card top-up");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const patch = calls.find((c) => c.init?.method === "PATCH" && c.url === "/api/transactions/5")!;
+    expect(JSON.parse(String(patch.init!.body))).toMatchObject({ description: "Gift card top-up", category_id: null, type: "debit" });
     expect(posts()).toContainEqual({
       url: "/api/transactions/5/convert-to-transfer", body: { counterpart_account_id: 3, counterpart_transaction_id: 20 },
     });
+    expect(calls.indexOf(patch)).toBeLessThan(calls.findIndex((c) => c.url.endsWith("/convert-to-transfer")));
+    expect(await screen.findByText("Converted to a transfer.")).toBeInTheDocument();
   });
 
-  it("creates a new leg when asked, from the edit form too", async () => {
+  it("creates a new leg when asked, choosing Transfer in the edit form's Type", async () => {
+    const user = userEvent.setup();
     candidates = [row(20, "AMAZON REFUND", { account_id: 3, account_name: "Amazon balance", type: "credit" })];
     renderPage();
     await screen.findByText("AMAZON MKTPLACE");
     fireEvent.click(within(rowOf("AMAZON MKTPLACE")).getByRole("button", { name: "Edit transaction" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Convert to transfer…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Convert to transfer" });
-    fireEvent.change(within(dialog).getByLabelText("Other account"), { target: { value: "3" } });
-    fireEvent.click(await within(dialog).findByRole("radio", { name: /Create a new transaction in Amazon balance/ }));
-    fireEvent.click(within(dialog).getByRole("button", { name: "Convert to transfer" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Transaction" });
+    expect(within(dialog).queryByRole("button", { name: /Convert to transfer/ })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("combobox", { name: "Type" }));
+    await user.click(await screen.findByRole("option", { name: "Transfer" }));
+    await user.click(within(dialog).getByRole("combobox", { name: "To account" }));
+    await user.click(await screen.findByRole("option", { name: "Amazon balance" }));
+    await user.click(await within(dialog).findByRole("radio", { name: /Create a new transaction in Amazon balance/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(posts()).toContainEqual({
       url: "/api/transactions/5/convert-to-transfer", body: { counterpart_account_id: 3 },
     }));
   });
 
-  it("converts a transfer back to expense/income", async () => {
+  it("keeps the dialog open with the error when the conversion fails", async () => {
+    const user = userEvent.setup();
+    failConvert = true;
+    renderPage();
+    await screen.findByText("AMAZON MKTPLACE");
+    fireEvent.click(within(rowOf("AMAZON MKTPLACE")).getByRole("button", { name: "More actions for AMAZON MKTPLACE" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Convert AMAZON MKTPLACE to a transfer" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Transaction" });
+    await user.click(within(dialog).getByRole("combobox", { name: "To account" }));
+    await user.click(await screen.findByRole("option", { name: "Everyday Checking" }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Both sides of a transfer can't be in the same account.");
+    expect(screen.getByRole("dialog", { name: "Edit Transaction" })).toBeInTheDocument();
+  });
+
+  it("converts a transfer back from its edit dialog, without a confirm prompt", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("AMAZON MKTPLACE");
+    fireEvent.click(screen.getByRole("button", { name: "Edit transfer" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Transaction" });
+    expect(within(dialog).queryByRole("button", { name: /Convert back/ })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("combobox", { name: "Type" }));
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(["Expense", "Transfer"]);
+    await user.click(screen.getByRole("option", { name: "Expense" }));
+    expect(within(dialog).getByText(/A transaction created for the other side is deleted/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(posts()).toContainEqual({ url: "/api/transactions/3/convert-from-transfer", body: { category_id: null } }));
+    expect(window.confirm).not.toHaveBeenCalled();
+    expect(await screen.findByText("Converted back. Pick a category for it.")).toBeInTheDocument();
+  });
+
+  it("converts a transfer back from the row menu", async () => {
     renderPage();
     await screen.findByText("AMAZON MKTPLACE");
     fireEvent.click(screen.getByRole("button", { name: "More actions for Card payment" }));
