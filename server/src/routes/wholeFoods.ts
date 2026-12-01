@@ -88,8 +88,9 @@ export async function readTaxedSettings(db: DrizzleDB): Promise<Record<string, b
   return raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, boolean> : {};
 }
 
-// Recent posted, unsplit, non-transfer charges whose description names
-// Whole Foods, on any account. Newest first.
+// Recent unsplit debit charges (pending or posted) whose description names
+// Whole Foods, on any account. Newest first. A pending one matches only an
+// order of exactly its amount, like any other.
 export async function wholeFoodsCharges(db: DrizzleDB): Promise<WholeFoodsCharge[]> {
   const rows = await db.select({
     id: transactions.id,
@@ -108,7 +109,6 @@ export async function wholeFoodsCharges(db: DrizzleDB): Promise<WholeFoodsCharge
     .where(and(
       gte(transactions.date, shiftDays(todayIso(), -KEEP_ORDER_DAYS)),
       eq(transactions.type, "debit"),
-      eq(transactions.pending, false),
     ))
     .orderBy(desc(transactions.date), desc(transactions.id));
   const named = rows.filter(r => WHOLE_FOODS_RE.test(r.description));
@@ -169,7 +169,7 @@ export function createWholeFoodsRouter(db: DrizzleDB) {
   // Body: { orders: [{ amazon_order_id, order_date, amount_usd, text }] }, the
   // desktop scraper's Whole Foods orders with their details-page text.
   // Stores them with the orders kept from earlier runs, then pairs each with
-  // a posted, unsplit Whole Foods charge of the same amount within 3 days.
+  // an unsplit Whole Foods charge (pending or posted) of the same amount within 3 days.
   // -> { matches: [{ order, transaction }], unmatched_orders, incomplete_orders }
   router.post("/match", async (req, res) => {
     try {

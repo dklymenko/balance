@@ -3,7 +3,9 @@ import request from "supertest";
 import type { Express } from "express";
 import { createApp } from "../../app.js";
 import { createTestDb } from "../../test/db.js";
-import { isAmazonCharge, isRawAmazonDescriptor } from "../../routes/imports.js";
+import { isAmazonCharge, isPlainAmazonPayee, isRawAmazonDescriptor } from "../../routes/imports.js";
+import { getSetting, setSetting } from "../../routes/settings.js";
+import { transactions } from "../../db/schema.js";
 import { setChangeSink, type LedgerChange } from "../../lib/ledgerHooks.js";
 
 // Bank-imported Amazon charges: detection of raw card descriptors in the
@@ -69,6 +71,81 @@ describe("isAmazonCharge", () => {
     "treats %s as an Amazon charge", (d) => expect(isAmazonCharge(d)).toBe(true));
   it.each(["Echo Dot (+2 more)", "Whole Foods", "STARBUCKS*1234", ""])(
     "does not treat %s as an Amazon charge", (d) => expect(isAmazonCharge(d)).toBe(false));
+});
+
+describe("isPlainAmazonPayee", () => {
+  it.each(["Amazon", "Amazon Prime", "AMAZON.COM", "amzn digital", " Amazon "])(
+    "treats %s as the plain Amazon payee", (d) => expect(isPlainAmazonPayee(d)).toBe(true));
+  it.each(["Amazon Basics AA Batteries", "Echo Dot (+2 more)", "Whole Foods", "Amazon refund for lamp", ""])(
+    "does not treat %s as the plain Amazon payee", (d) => expect(isPlainAmazonPayee(d)).toBe(false));
+});
+
+describe("Amazon candidates: pending, undesignated account, skipped charges", () => {
+  function setup() {
+    const db = createTestDb();
+    const app = createApp(db, undefined, null, () => ({ amazonDefaultAccountId: null }));
+    const insert = (account_id: number, description: string, over: Partial<typeof transactions.$inferInsert> = {}) =>
+      db.insert(transactions).values({
+        account_id, date: daysAgo(2), description, amount_fx: 2222, amount_usd: 2222, type: "debit",
+        external_id: `ext-${Math.random()}`, needs_review: true, ...over,
+      }).returning().get();
+    return { db, app, insert };
+  }
+
+  it("offers the owner's pending \"Amazon\" and \"Amazon Prime\" charges in the designated account", async () => {
+    const { app, insert } = setup();
+    const card = await createAccount(app, "Chase Visa Amazon");
+    const a = insert(card.id, "Amazon", { pending: true });
+    const prime = insert(card.id, "Amazon Prime", { pending: true, amount_fx: 1499, amount_usd: 1499 });
+    insert(card.id, "Amazon", { type: "transfer" });
+    await request(app).patch("/api/settings").send({ amazon_account_id: card.id });
+    const body = await candidates(app);
+    expect(body.candidates.map(c => c.id).sort()).toEqual([a.id, prime.id].sort());
+  });
+
+  it("without an Amazon account, offers plain Amazon payees on any account and asks for the account", async () => {
+    const { app, insert } = setup();
+    const a = await createAccount(app, "Chase Visa Amazon");
+    const b = await createAccount(app, "Checking");
+    const amazon = insert(a.id, "Amazon", { pending: true });
+    const prime = insert(b.id, "Amazon Prime");
+    insert(a.id, "Amazon Basics AA Batteries");
+    const body = await candidates(app);
+    expect(body.account_id).toBeNull();
+    expect(body.candidates.map(c => c.id).sort()).toEqual([amazon.id, prime.id].sort());
+  });
+
+  it("forgets a skipped charge after 7 days and drops entries in the old format", async () => {
+    const { db, app, insert } = setup();
+    const card = await createAccount(app, "Card");
+    const fresh = insert(card.id, "Amazon");
+    const old = insert(card.id, "Amazon");
+    const legacy = insert(card.id, "Amazon");
+    await request(app).patch("/api/settings").send({ amazon_account_id: card.id });
+    await setSetting(db, "amazon_match_tried", JSON.stringify([
+      { uuid: fresh.uuid, at: daysAgo(6) }, { uuid: old.uuid, at: daysAgo(7) }, legacy.uuid,
+    ]));
+    expect((await candidates(app)).candidates.map(c => c.id).sort()).toEqual([old.id, legacy.id].sort());
+
+    await request(app).post("/api/imports/amazon-candidates/tried").send({ ids: [old.id] }).expect(200);
+    expect(JSON.parse((await getSetting(db, "amazon_match_tried"))!)).toEqual(expect.arrayContaining([
+      { uuid: fresh.uuid, at: daysAgo(6) }, { uuid: old.uuid, at: daysAgo(0) },
+    ]));
+    expect((await candidates(app)).candidates.map(c => c.id)).toEqual([legacy.id]);
+  });
+
+  it("?all=1 ignores skipped charges, for the explicit Match Amazon orders action", async () => {
+    const { app, insert } = setup();
+    const card = await createAccount(app, "Card");
+    const tx = insert(card.id, "Amazon");
+    const wf = insert(card.id, "Whole Foods");
+    await request(app).patch("/api/settings").send({ amazon_account_id: card.id });
+    await request(app).post("/api/imports/amazon-candidates/tried").send({ ids: [tx.id, wf.id] }).expect(200);
+    expect((await candidates(app)).candidates).toEqual([]);
+    const all = await request(app).get("/api/imports/amazon-candidates?all=1");
+    expect(all.body.candidates.map((c: { id: number }) => c.id)).toEqual([tx.id]);
+    expect(all.body.wholefoods.map((c: { id: number }) => c.id)).toEqual([wf.id]);
+  });
 });
 
 describe("Amazon account setting", () => {

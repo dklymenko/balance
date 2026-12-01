@@ -10,11 +10,23 @@ export interface AmazonOrder {
   whole_foods?: boolean;
   // Rendered text of that order's details page, all items expanded.
   wholefoods_text?: string;
+  // Whole Foods card without a total: amount_usd is 0 until the scraper reads
+  // the order's invoice (orders still without a total are dropped).
+  needs_total?: boolean;
 }
 
 export interface ScrapeWindow {
   oldestIso: string; // YYYY-MM-DD, inclusive lower bound
   newestIso: string; // YYYY-MM-DD, inclusive upper bound
+  // The charges being matched. When given, the scraper stops paging once
+  // every one has an order of the same amount near its date.
+  targets?: ScrapeTarget[];
+}
+
+export interface ScrapeTarget {
+  date: string; // YYYY-MM-DD
+  amount_usd: number;
+  whole_foods: boolean; // a Whole Foods charge (matched to Whole Foods orders)
 }
 
 export interface AmazonSelectors {

@@ -47,14 +47,26 @@ export function isAmazonCharge(description: string): boolean {
   return AMAZON_RE.test(d) && !ITEM_SUMMARY_RE.test(d);
 }
 
+// The cleaned payee SimpleFIN reports for an Amazon charge ("Amazon",
+// "Amazon Prime", "Amazon.com", "AMZN Digital"): offered even before an
+// Amazon account is designated, on any account.
+const PLAIN_AMAZON_PAYEE_RE = /^(?:amazon(?:\.com)?|amzn)(?:\s+(?:prime|digital|marketplace|mktplace|mktp|retail|us))?$/i;
+
+export function isPlainAmazonPayee(description: string): boolean {
+  return PLAIN_AMAZON_PAYEE_RE.test(description.trim());
+}
+
 // Bank-imported charges are offered for matching while they are recent
 // enough for Amazon's order history to still cover them.
 const CANDIDATE_WINDOW_DAYS = 90;
 const MAX_CANDIDATES = 1_000;
-// Charges already offered (matched, unmatched or dismissed) are remembered
-// per machine so the prompt does not repeat itself. Stored in the local,
-// unsynced settings table; pruned to rows that can still be candidates.
+// Charges the user skipped or confirmed in the review are remembered per
+// machine for a week so the prompt does not repeat itself; a run that found
+// no order for a charge leaves it eligible (the order can appear later).
+// Stored in the local, unsynced settings table as [{ uuid, at: YYYY-MM-DD }];
+// entries from before the expiry (plain uuid strings) are dropped.
 const TRIED_KEY = "amazon_match_tried";
+const TRIED_DAYS = 7;
 // Amazon order-placement and credit-card-charge dates can drift significantly
 // (split shipments, deferred billing, slow shipping, Subscribe & Save), so
 // be generous on both window sizes.
@@ -273,13 +285,20 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
     }
   });
 
-  async function readTried(): Promise<Set<string>> {
+  // uuid -> the day it was skipped or confirmed, for entries under a week old.
+  async function readTried(): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
     try {
       const parsed = JSON.parse(await getSetting(db, TRIED_KEY) ?? "[]") as unknown;
-      return new Set(Array.isArray(parsed) ? parsed.filter((u): u is string => typeof u === "string") : []);
+      const since = shiftDays(localTodayIso(), -TRIED_DAYS);
+      for (const e of Array.isArray(parsed) ? parsed : []) {
+        const { uuid, at } = (e ?? {}) as { uuid?: unknown; at?: unknown };
+        if (typeof uuid === "string" && typeof at === "string" && at > since) out.set(uuid, at);
+      }
     } catch {
-      return new Set();
+      // Unreadable: nothing is remembered.
     }
+    return out;
   }
 
   // GET /api/imports/amazon-candidates
@@ -289,13 +308,16 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
   // scrapes. Without a designated account it counts raw card descriptors
   // across all accounts so the client can suggest choosing one.
   // `wholefoods`: Whole Foods charges on any account that an order could
-  // split: posted, unsplit and still awaiting review (and not yet tried), or
+  // split: unsplit (pending or posted) and still awaiting review (and not yet tried), or
   // matching a Whole Foods order kept from an earlier run.
-  router.get("/amazon-candidates", async (_req, res) => {
+  // Pending charges count: matching needs an order of exactly their amount.
+  // `?all=1` (the explicit "Match Amazon orders" action) ignores the
+  // skipped/confirmed list.
+  router.get("/amazon-candidates", async (req, res) => {
     try {
       const accountId = await getAmazonAccountId(db, readSettings);
       const cutoff = shiftDays(localTodayIso(), -CANDIDATE_WINDOW_DAYS);
-      const tried = await readTried();
+      const tried = req.query.all === "1" ? new Map<string, string>() : await readTried();
       const rows = await db.select({
         id: transactions.id,
         uuid: transactions.uuid,
@@ -316,7 +338,8 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
         .orderBy(desc(transactions.date), desc(transactions.id));
       const candidates = rows
         .filter(r => !tried.has(r.uuid) &&
-          (accountId !== null ? isAmazonCharge(r.description) : isRawAmazonDescriptor(r.description)))
+          (accountId !== null ? isAmazonCharge(r.description)
+            : isRawAmazonDescriptor(r.description) || isPlainAmazonPayee(r.description)))
         .slice(0, MAX_CANDIDATES)
         .map(({ uuid: _uuid, ...r }) => ({ ...r, amount_fx: fromCents(r.amount_fx) }));
       const wfCharges = await wholeFoodsCharges(db);
@@ -337,7 +360,7 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
   });
 
   // POST /api/imports/amazon-candidates/tried  Body: { ids: number[] }
-  // Marks charges as already offered (after a match run, or "Not now").
+  // Marks charges the user skipped or confirmed in the review, for a week.
   router.post("/amazon-candidates/tried", async (req, res) => {
     try {
       const { ids } = req.body as { ids?: unknown };
@@ -349,9 +372,11 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
       const recent = await db.select({ id: transactions.id, uuid: transactions.uuid }).from(transactions)
         .where(gte(transactions.date, shiftDays(localTodayIso(), -CANDIDATE_WINDOW_DAYS)));
       const tried = await readTried();
+      const today = localTodayIso();
       // Rebuilt from recent rows only, so entries for old or deleted
       // transactions drop out and the list stays small.
-      const next = recent.filter(r => tried.has(r.uuid) || wanted.has(r.id)).map(r => r.uuid);
+      const next = recent.flatMap(r => wanted.has(r.id) ? [{ uuid: r.uuid, at: today }]
+        : tried.has(r.uuid) ? [{ uuid: r.uuid, at: tried.get(r.uuid)! }] : []);
       await setSetting(db, TRIED_KEY, JSON.stringify(next));
       res.json({ ok: true, tried: next.length });
     } catch (err) {

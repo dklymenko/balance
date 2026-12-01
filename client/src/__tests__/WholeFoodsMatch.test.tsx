@@ -120,7 +120,10 @@ describe("Whole Foods orders in the Amazon match review", () => {
     expect(await screen.findByRole("link", { name: "Choose Amazon account" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Match now" }));
     await screen.findByTestId("wholefoods-31");
-    expect(scrape).toHaveBeenCalledWith({ oldestIso: "2026-08-28", newestIso: "2026-11-26" });
+    expect(scrape).toHaveBeenCalledWith({
+      oldestIso: "2026-08-28", newestIso: "2026-11-26",
+      targets: [{ date: "2026-11-26", amount_usd: 18.43, whole_foods: true }],
+    });
     expect(callsTo("/api/imports/amazon-match")).toHaveLength(0);
   });
 
@@ -192,7 +195,8 @@ describe("Whole Foods orders in the Amazon match review", () => {
       splits: [{ category_id: FOOD, amount: 10.7 }, { category_id: GROCERIES, amount: 7.73 }],
     });
     expect(callsTo("/api/imports/wholefoods/done")[0].body).toEqual({ order_ids: [ORDER.order_id] });
-    expect(callsTo("/api/imports/amazon-candidates/tried")[0].body).toEqual({ ids: [11, 31] });
+    // The confirmed split is remembered; the unmatched Amazon charge stays eligible.
+    expect(callsTo("/api/imports/amazon-candidates/tried")[0].body).toEqual({ ids: [31] });
   });
 
   it("will not save while an item has no category", async () => {

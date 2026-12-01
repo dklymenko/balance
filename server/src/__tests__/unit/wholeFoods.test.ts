@@ -136,10 +136,15 @@ describe("matchWholeFoodsOrders", () => {
     expect(matchWholeFoodsOrders([order], [charge({ description: "Safeway" })])).toHaveLength(0);
   });
 
-  it("never matches a split, transfer or pending charge", () => {
+  it("never matches a split or transfer charge", () => {
     expect(matchWholeFoodsOrders([order], [charge({ split: true })])).toHaveLength(0);
     expect(matchWholeFoodsOrders([order], [charge({ type: "transfer" })])).toHaveLength(0);
-    expect(matchWholeFoodsOrders([order], [charge({ pending: true })])).toHaveLength(0);
+    expect(matchWholeFoodsOrders([order], [charge({ split: true, pending: true })])).toHaveLength(0);
+  });
+
+  it("matches a pending charge of exactly the order total", () => {
+    expect(matchWholeFoodsOrders([order], [charge({ pending: true })])).toHaveLength(1);
+    expect(matchWholeFoodsOrders([order], [charge({ pending: true, amountCents: 10310 })])).toHaveLength(0);
   });
 
   it("pairs each order with one charge, the closest date first", () => {

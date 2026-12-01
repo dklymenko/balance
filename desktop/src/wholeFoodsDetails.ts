@@ -93,3 +93,26 @@ export function wholeFoodsDetailsUrl(orderId: string): string | null {
     ? `https://www.amazon.com/fopo/order-details?orderID=${encodeURIComponent(orderId)}`
     : null;
 }
+
+// Order total from an invoice page (/gp/css/summary/print.html?orderID=…),
+// for a Whole Foods card that shows no total. Self-contained like the above.
+// Prefers "Grand Total", then "Order Total", then any "Total"; null if none.
+export const readInvoiceTotalInPage = (): number | null => {
+  const text = document.body ? ((document.body as HTMLElement).innerText ?? document.body.textContent ?? "") : "";
+  const AMOUNT = "\\$\\s*(\\d{1,3}(?:,\\d{3})+\\.\\d{2}|\\d+\\.\\d{2})";
+  for (const label of ["Grand Total", "Order Total", "Total"]) {
+    const m = text.match(new RegExp(label + "[^$]{0,40}" + AMOUNT, "i"));
+    if (m) return parseFloat(m[1].replace(/,/g, ""));
+  }
+  return null;
+};
+
+export function invoiceTotalScript(): string {
+  return `(${readInvoiceTotalInPage.toString()})()`;
+}
+
+export function wholeFoodsInvoiceUrl(orderId: string): string | null {
+  return ORDER_ID_RE.test(orderId)
+    ? `https://www.amazon.com/gp/css/summary/print.html?orderID=${encodeURIComponent(orderId)}`
+    : null;
+}

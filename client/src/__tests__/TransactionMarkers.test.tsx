@@ -61,6 +61,7 @@ describe("Transactions -- Cloud-replicated markers", () => {
     expect(review?.init?.method).toBe("POST");
     expect(JSON.parse(String(review?.init?.body))).toEqual({ ids: [3] });
     await waitFor(() => expect(screen.queryByRole("button", { name: "Approve Costco" })).not.toBeInTheDocument());
-    expect(screen.queryAllByText("Needs review")).toHaveLength(0);
+    // The row badge is gone (the review bar's toggle keeps its label).
+    expect(screen.queryAllByText("Needs review").filter((el) => !el.closest("[role='group']"))).toHaveLength(0);
   });
 });

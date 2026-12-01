@@ -5,7 +5,10 @@ import type { AmazonOrder, ScrapeWindow } from "./types";
 import { isAmazonNavigation } from "./navigation";
 import { amazonPartitionFor } from "./partitions";
 import { flushAmazonSignIn } from "./amazonSession";
-import { detailsReadyScript, wholeFoodsDetailsScript, wholeFoodsDetailsUrl } from "./wholeFoodsDetails";
+import {
+  detailsReadyScript, invoiceTotalScript, wholeFoodsDetailsScript, wholeFoodsDetailsUrl, wholeFoodsInvoiceUrl,
+} from "./wholeFoodsDetails";
+import { allTargetsCovered } from "./scrapeWindow";
 
 // The scrape window is a real, visible browser the user signs in to; the
 // packaged app's isolated session persists between runs. Cookie values are
@@ -72,9 +75,31 @@ export async function scrapeAmazonOrders(w: ScrapeWindow): Promise<AmazonOrder[]
         collected.push(o);
       }
       // Pages are newest-first; once a page reaches past the window's lower
-      // bound there is nothing older worth fetching.
+      // bound there is nothing older worth fetching. Nor once every charge
+      // being matched already has an order of its amount.
       if (oldestOnPage && oldestOnPage < w.oldestIso) break;
+      if (w.targets?.length && allTargetsCovered(w.targets, collected)) break;
     }
+
+    // Whole Foods cards that show no total: read it from the order's invoice.
+    // An order whose total stays unknown cannot match a charge and is dropped.
+    for (const order of collected.filter(o => o.needs_total)) {
+      const url = order.amazon_order_id ? wholeFoodsInvoiceUrl(order.amazon_order_id) : null;
+      if (!url || win.isDestroyed()) continue;
+      try {
+        await win.loadURL(url);
+        const total: unknown = await win.webContents.executeJavaScript(invoiceTotalScript());
+        if (typeof total === "number" && Number.isFinite(total) && total > 0) {
+          order.amount_usd = total;
+          delete order.needs_total;
+        }
+      } catch {
+        // Leave it without a total; it is dropped below.
+      }
+    }
+    const priced = collected.filter(o => !o.needs_total);
+    collected.length = 0;
+    collected.push(...priced);
 
     // Whole Foods orders: the list card has no prices, so read each order's
     // details page in this same window (Amazon-only navigation still applies).

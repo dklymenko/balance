@@ -209,8 +209,10 @@ export interface ChargeRef {
   split: boolean;
 }
 
-export function isWholeFoodsCharge(c: Pick<ChargeRef, "description" | "type" | "pending" | "split">): boolean {
-  return c.type === "debit" && !c.pending && !c.split && WHOLE_FOODS_RE.test(c.description);
+// A pending charge counts too: matching needs the exact order total, and an
+// in-store Whole Foods amount does not change when the charge posts.
+export function isWholeFoodsCharge(c: Pick<ChargeRef, "description" | "type" | "split">): boolean {
+  return c.type === "debit" && !c.split && WHOLE_FOODS_RE.test(c.description);
 }
 
 function dayDiff(a: string, b: string): number {

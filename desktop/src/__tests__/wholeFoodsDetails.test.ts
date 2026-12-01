@@ -2,7 +2,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { readWholeFoodsDetailsInPage, wholeFoodsDetailsScript, wholeFoodsDetailsUrl } from "../wholeFoodsDetails";
+import {
+  invoiceTotalScript, readInvoiceTotalInPage, readWholeFoodsDetailsInPage, wholeFoodsDetailsScript, wholeFoodsDetailsUrl,
+  wholeFoodsInvoiceUrl,
+} from "../wholeFoodsDetails";
 
 // The injected "View all items" logic against a minimal page built from the
 // real details-page structure: the first 3 items render, the rest appear
@@ -94,5 +97,27 @@ describe("helpers", () => {
 
   it("serializes the options into the injected script", () => {
     expect(wholeFoodsDetailsScript(OPTS)).toContain(JSON.stringify(OPTS));
+  });
+});
+
+describe("readInvoiceTotalInPage", () => {
+  it("prefers the grand total and reads thousands", () => {
+    document.body.innerHTML = `<table><tr><td>Item(s) Subtotal:</td><td>$1,000.00</td></tr>
+      <tr><td><b>Grand Total:</b></td><td><b>$1,043.10</b></td></tr></table>`;
+    expect(readInvoiceTotalInPage()).toBe(1043.1);
+    expect((0, eval)(invoiceTotalScript())).toBe(1043.1);
+  });
+
+  it("falls back to Order Total, else null", () => {
+    document.body.innerHTML = `<div><span>Order Total</span> <span>$96.59</span></div>`;
+    expect(readInvoiceTotalInPage()).toBe(96.59);
+    document.body.innerHTML = `<div>No prices here</div>`;
+    expect(readInvoiceTotalInPage()).toBeNull();
+  });
+
+  it("builds invoice URLs only for safe order ids", () => {
+    expect(wholeFoodsInvoiceUrl("113-6963532-8172260"))
+      .toBe("https://www.amazon.com/gp/css/summary/print.html?orderID=113-6963532-8172260");
+    expect(wholeFoodsInvoiceUrl("x&y")).toBeNull();
   });
 });
