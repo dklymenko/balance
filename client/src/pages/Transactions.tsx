@@ -28,8 +28,8 @@ import AmazonImportBanner from "@/components/AmazonImportMatch";
 import { parseFormatACsv, parseFormatBCsv } from "@/lib/csvParsers";
 import { dedupeRows, findPotentialDupes } from "@/lib/dedupe";
 import AccountFilter from "@/components/AccountFilter";
-import RowActionsMenu from "@/components/RowActionsMenu";
-import { useMediaQuery } from "@/lib/useMediaQuery";
+import RowActionsMenu, { type RowAction } from "@/components/RowActionsMenu";
+import { useCompactLayout, usePhoneLayout } from "@/lib/useMediaQuery";
 import TransactionFilterPanel from "@/components/TransactionFilterPanel";
 import { type TxType } from "@/lib/txType";
 import { type DatePreset } from "@/lib/dateFilters";
@@ -40,7 +40,7 @@ import { monogram, monogramColor, dateGroupLabel } from "@/lib/rowVisual";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useT } from "@/lib/i18n";
 import Fab from "@/components/Fab";
-import TagPicker from "@/components/TagPicker";
+import TagPicker, { tagColor } from "@/components/TagPicker";
 import OnboardingChecklist from "@/components/OnboardingChecklist";
 import EncryptionPrompt from "@/components/EncryptionPrompt";
 import {
@@ -197,6 +197,11 @@ function SuggestionChips({ tx, suggestions, categories, onPick, disabled, compac
   );
 }
 
+// The compact table's stand-in for the Type column on a transfer's amount.
+function TransferIcon() {
+  return <ArrowLeftRight aria-hidden className="mr-1 inline h-3.5 w-3.5 align-[-2px] text-muted-foreground" />;
+}
+
 function categoryText(tx: Transaction, transferLabel: string): string | null {
   if (tx.type === "transfer") return transferLabel;
   if (isSplitTx(tx)) return splitLabel(tx);
@@ -268,7 +273,12 @@ export default function Transactions() {
   const [bulkBank, setBulkBank] = useState<"chase" | "bofa">("chase");
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [accountsDrawerOpen, setAccountsDrawerOpen] = useState(false);
-  const isCompact = useMediaQuery("(max-width: 767px)");
+  // Layout by window width: below 768px the phone layout (a card per row);
+  // 768-1023px the compact table (no Type or Labels column, account under the
+  // date, row actions in ⋯); from 1024px the full table.
+  const isPhone = usePhoneLayout();
+  const isCompact = useCompactLayout();
+  const isCompactTable = isCompact && !isPhone;
   const t = useT();
 
   useEffect(() => {
@@ -1073,9 +1083,9 @@ export default function Transactions() {
       <input ref={formatBFileRef} type="file" accept=".csv" className="hidden" onChange={handleFormatBImport} />
       <input ref={budgetAppFileRef} type="file" accept=".csv" className="hidden" onChange={handleBudgetAppImport} />
 
-      {/* Sticky header + filter bar. On desktop it sticks below the top nav bar (h-14).
+      {/* Sticky header + filter bar. It sticks below the top nav bar (h-14).
           The bar spans full width (border) but its content is centered to the page width. */}
-      <div className="sticky top-0 md:top-14 z-20 bg-background border-b">
+      <div className="sticky top-14 z-20 bg-background border-b">
         <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 pt-3 pb-2 space-y-2">
 
         {/* Optional context line: the selected account's balance */}
@@ -1094,10 +1104,12 @@ export default function Transactions() {
 
         {/* Toolbar -- one horizontal line: Filter · Clear · Search · Add · Add Multiple · Bulk Import.
             The search flexes (min-w-0 flex-1) and every button is shrink-0, so nothing ever wraps
-            to a second line on any width; the search just narrows to make room. */}
+            to a second line on any width; the search just narrows to make room. Below 1024px
+            Add, Add Multiple and Bulk Import share one Add ▾ menu. */}
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" className="shrink-0" onClick={() => setFilterOpen(true)}>
-            <SlidersHorizontal className="w-4 h-4 mr-1" /> {t("tx.filter")}
+          <Button variant="outline" size="sm" className="shrink-0 px-2 sm:px-3" onClick={() => setFilterOpen(true)}
+            title={t("tx.filter")}>
+            <SlidersHorizontal className="w-4 h-4 sm:mr-1" /> <span className="sr-only sm:not-sr-only">{t("tx.filter")}</span>
             {activeFilterCount > 0 && (
               <span className="ml-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">
                 {activeFilterCount}
@@ -1119,39 +1131,43 @@ export default function Transactions() {
             />
           </div>
 
-          {/* Desktop-only: on mobile the FAB is the single add entry point. */}
-          <Button size="sm" className="hidden shrink-0 md:inline-flex" onClick={() => openAdd("debit")}>
-            <Plus className="w-4 h-4 mr-1" /> {t("common.add")}
-          </Button>
-
-          {/* Inline secondary actions (wide) */}
-          <div className="hidden shrink-0 items-center gap-2 xl:flex">
-            <Button size="sm" variant="outline" onClick={() => setMultiFormOpen(true)}>
-              <Plus className="w-4 h-4 mr-1" /> {t("tx.addMultiple")}
-            </Button>
-            <Button variant="outline" size="sm" disabled={importing} onClick={() => setBulkImportOpen(true)}>
-              <Upload className="w-4 h-4 mr-1" /> {t("tx.bulkImport")}
-            </Button>
-          </div>
-
-          {/* Overflow menu (compact): Add Multiple + Bulk Import */}
-          <Popover open={addMenuOpen} onOpenChange={setAddMenuOpen}>
-            <PopoverTrigger asChild>
-              <Button variant="outline" size="sm" className="shrink-0 px-2 xl:hidden" disabled={importing} aria-label="More add options">
-                <ChevronDown className="w-4 h-4" />
+          {isCompact ? (
+            <Popover open={addMenuOpen} onOpenChange={setAddMenuOpen}>
+              <PopoverTrigger asChild>
+                <Button size="sm" className="shrink-0 gap-1 px-2 sm:px-3"
+                  aria-label={isPhone ? t("common.add") : undefined}>
+                  <Plus className="w-4 h-4" /> <span className="hidden sm:inline">{t("common.add")}</span>
+                  <ChevronDown className="w-4 h-4" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="p-1 w-52" align="end">
+                <button onClick={() => { setAddMenuOpen(false); openAdd("debit"); }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm rounded hover:bg-muted">
+                  <Plus className="h-3.5 w-3.5 text-muted-foreground" /> {t("tx.addTransaction")}
+                </button>
+                <button onClick={() => { setAddMenuOpen(false); setMultiFormOpen(true); }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm rounded hover:bg-muted">
+                  <Plus className="h-3.5 w-3.5 text-muted-foreground" /> {t("tx.addMultiple")}
+                </button>
+                <button disabled={importing} onClick={() => { setAddMenuOpen(false); setBulkImportOpen(true); }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm rounded hover:bg-muted disabled:opacity-50">
+                  <Upload className="h-3.5 w-3.5 text-muted-foreground" /> {t("tx.bulkImport")}…
+                </button>
+              </PopoverContent>
+            </Popover>
+          ) : (
+            <>
+              <Button size="sm" className="shrink-0" onClick={() => openAdd("debit")}>
+                <Plus className="w-4 h-4 mr-1" /> {t("common.add")}
               </Button>
-            </PopoverTrigger>
-            <PopoverContent className="p-1 w-52" align="end">
-              <button onClick={() => { setAddMenuOpen(false); setMultiFormOpen(true); }}
-                className="w-full text-left px-3 py-1.5 text-sm rounded hover:bg-muted">
-                {t("tx.addMultiple")}
-              </button>
-              <button onClick={() => { setAddMenuOpen(false); setBulkImportOpen(true); }}
-                className="w-full text-left px-3 py-1.5 text-sm rounded hover:bg-muted">
-                {t("tx.bulkImport")}…
-              </button>
-            </PopoverContent>
-          </Popover>
+              <Button size="sm" variant="outline" className="shrink-0" onClick={() => setMultiFormOpen(true)}>
+                <Plus className="w-4 h-4 mr-1" /> {t("tx.addMultiple")}
+              </Button>
+              <Button variant="outline" size="sm" className="shrink-0" disabled={importing} onClick={() => setBulkImportOpen(true)}>
+                <Upload className="w-4 h-4 mr-1" /> {t("tx.bulkImport")}
+              </Button>
+            </>
+          )}
 
           {/* Accounts drawer trigger -- only below xl (1280px), where the persistent rail is hidden. */}
           <Button variant="outline" size="sm" className="shrink-0 px-2 xl:hidden"
@@ -1161,9 +1177,11 @@ export default function Transactions() {
         </div>
 
         {/* Review bar: [Needs review N | ✓ Approve all] on the left, Approve
-            selected, the explanation, and (Desktop) Match Amazon orders. */}
+            selected, the explanation, and (Desktop) Match Amazon orders. Below
+            1280px the explanation moves to its own line under the buttons
+            instead of squeezing between them. */}
         {(reviewCount > 0 || reviewOnly || desktopBridge) && (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
             {(reviewCount > 0 || reviewOnly) && (
               <div role="group" aria-label="Review" className="inline-flex shrink-0 items-center">
                 <Button size="sm" variant={reviewOnly ? "default" : "outline"} aria-pressed={reviewOnly}
@@ -1185,14 +1203,14 @@ export default function Transactions() {
                 )}
               </div>
             )}
-            {reviewOnly && !isCompact && selectedIds.size > 0 && (
+            {reviewOnly && !isPhone && selectedIds.size > 0 && (
               <Button size="sm" variant="outline" className="shrink-0" disabled={reviewBusy}
                 onClick={() => void approveMany({ ids: [...selectedIds] }, "Couldn't approve the selected transactions.")}>
                 Approve selected ({selectedIds.size})
               </Button>
             )}
             {(reviewCount > 0 || reviewOnly) && (
-              <span className="hidden min-w-0 flex-1 text-xs text-muted-foreground sm:inline">Imported from your bank and not yet approved. Already counted in balances and reports.</span>
+              <span className="order-last hidden basis-full text-xs text-muted-foreground sm:inline xl:order-none xl:min-w-64 xl:flex-1 xl:basis-0">Imported from your bank and not yet approved. Already counted in balances and reports.</span>
             )}
             {desktopBridge && (
               <Button size="sm" variant="outline" className="ml-auto shrink-0"
@@ -1281,8 +1299,8 @@ export default function Transactions() {
               </div>
             ) : (
               <>
-                {/* Table view (>= 768px) */}
-                {!isCompact && (
+                {/* Table view (>= 768px; compact below 1024px) */}
+                {!isPhone && (
                 <div className="rounded-lg border overflow-x-auto">
                   <Table className="[&_td]:px-2.5 [&_th]:px-2.5">
                     <TableHeader>
@@ -1300,10 +1318,12 @@ export default function Transactions() {
                         })()}
                         <TableHead className="whitespace-nowrap">{t("tx.col.date")}</TableHead>
                         <TableHead className="text-right whitespace-nowrap">{t("tx.col.amount")}</TableHead>
-                        <TableHead className="w-[45%]">{t("tx.col.category")}</TableHead>
-                        <TableHead className="whitespace-nowrap">{t("tx.col.account")}</TableHead>
-                        <TableHead>{t("tx.col.labels")}</TableHead>
-                        <TableHead className="whitespace-nowrap">{t("tx.col.type")}</TableHead>
+                        <TableHead className={isCompactTable ? undefined : "w-[45%]"}>{t("tx.col.category")}</TableHead>
+                        {!isCompactTable && <>
+                          <TableHead className="whitespace-nowrap">{t("tx.col.account")}</TableHead>
+                          <TableHead>{t("tx.col.labels")}</TableHead>
+                          <TableHead className="whitespace-nowrap">{t("tx.col.type")}</TableHead>
+                        </>}
                         <TableHead className="w-px" />
                       </TableRow>
                     </TableHeader>
@@ -1311,13 +1331,24 @@ export default function Transactions() {
                       {displayRows.map((row) => {
                         if (row.kind === "pair") {
                           const { from, to } = row;
+                          const pairActions: RowAction[] = [
+                            ...(from.transfer_group_id ? [{ label: "Convert back to expense/income", ariaLabel: "Convert transfer back to expense/income",
+                              icon: <Undo2 />, onSelect: () => void convertBack(from.id) }] : []),
+                            { label: "Delete", ariaLabel: "Delete transfer", icon: <Trash2 />, destructive: true, onSelect: () => handleDelete([from.id]) },
+                          ];
+                          const pairAccounts = `${from.account_name} → ${to.account_name}`;
                           return (
                             <TableRow key={`pair-${from.id}`} className="group">
                               {reviewOnly && <TableCell className="w-8 pr-0" />}
                               <TableCell className="text-sm tabular-nums text-muted-foreground whitespace-nowrap">
                                 {formatDate(from.date)}
+                                {isCompactTable && (
+                                  <div className="max-w-[10rem] truncate text-xs" title={pairAccounts}>{pairAccounts}</div>
+                                )}
                               </TableCell>
-                              <TableCell className="text-right text-sm font-semibold tabular-nums">
+                              <TableCell className="text-right text-sm font-semibold tabular-nums whitespace-nowrap"
+                                aria-label={`${t("txType.transfer")} ${USD.format(from.amount_usd)}`}>
+                                {isCompactTable && <TransferIcon />}
                                 {USD.format(from.amount_usd)}
                               </TableCell>
                               <TableCell className="text-sm">
@@ -1326,24 +1357,31 @@ export default function Transactions() {
                                   <div className="line-clamp-1 break-words text-xs text-muted-foreground" title={from.description}>{from.description}</div>
                                 )}
                               </TableCell>
-                              <TableCell className="text-sm text-muted-foreground">
-                                <div className="max-w-[10rem] break-words">{from.account_name} → {to.account_name}</div>
-                              </TableCell>
-                              <TableCell />
-                              <TableCell>
-                                <Badge variant="outline" className="text-xs">{t("txType.transfer")}</Badge>
-                              </TableCell>
+                              {!isCompactTable && <>
+                                <TableCell className="text-sm text-muted-foreground">
+                                  <div className="max-w-[10rem] break-words">{pairAccounts}</div>
+                                </TableCell>
+                                <TableCell />
+                                <TableCell>
+                                  <Badge variant="outline" className="text-xs">{t("txType.transfer")}</Badge>
+                                </TableCell>
+                              </>}
                               <TableCell className="w-px">
-                                <div className="flex items-center justify-end gap-0.5">
-                                  <Button aria-label="Edit transfer" variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditTransfer(from, to)}>
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </Button>
-                                  <RowActionsMenu label={`More actions for ${from.description || "transfer"}`} actions={[
-                                    ...(from.transfer_group_id ? [{ label: "Convert back to expense/income", ariaLabel: "Convert transfer back to expense/income",
-                                      icon: <Undo2 />, onSelect: () => void convertBack(from.id) }] : []),
-                                    { label: "Delete", ariaLabel: "Delete transfer", icon: <Trash2 />, destructive: true, onSelect: () => handleDelete([from.id]) },
-                                  ]} />
-                                </div>
+                                {isCompactTable ? (
+                                  <div className="flex items-center justify-end">
+                                    <RowActionsMenu label={`More actions for ${from.description || "transfer"}`} actions={[
+                                      { label: "Edit", ariaLabel: "Edit transfer", icon: <Pencil />, onSelect: () => openEditTransfer(from, to) },
+                                      ...pairActions,
+                                    ]} />
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center justify-end gap-0.5">
+                                    <Button aria-label="Edit transfer" variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditTransfer(from, to)}>
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </Button>
+                                    <RowActionsMenu label={`More actions for ${from.description || "transfer"}`} actions={pairActions} />
+                                  </div>
+                                )}
                               </TableCell>
                             </TableRow>
                           );
@@ -1351,6 +1389,30 @@ export default function Transactions() {
 
                         const { tx } = row;
                         const catText = categoryText(tx, t("txType.transfer"));
+                        const moreActions: RowAction[] = [
+                          ...(tx.type !== "transfer" ? [
+                            { label: "Always categorize like this", ariaLabel: `Always categorize like this: ${tx.description || "transaction"}`,
+                              icon: <Wand2 />, onSelect: () => startRuleFrom(tx.id) },
+                            { label: isSplitTx(tx) ? "Edit split" : "Split",
+                              ariaLabel: `${isSplitTx(tx) ? "Edit split of" : "Split"} ${tx.description || "transaction"}`,
+                              icon: <Split />, onSelect: () => setSplitTx(tx) },
+                          ] : []),
+                          ...(tx.type !== "transfer" && !isSplitTx(tx) && !tx.pending ? [
+                            { label: "Convert to transfer…", ariaLabel: `Convert ${tx.description || "transaction"} to a transfer`,
+                              icon: <ArrowLeftRight />, onSelect: () => openConvert(tx) },
+                          ] : []),
+                          ...(tx.type === "transfer" && tx.transfer_group_id ? [
+                            { label: "Convert back to expense/income", ariaLabel: `Convert ${tx.description || "transfer"} back to expense/income`,
+                              icon: <Undo2 />, onSelect: () => void convertBack(tx.id) },
+                          ] : []),
+                          // Exclude-from-reports toggle -- advanced power users only.
+                          ...(advanced ? [
+                            { label: tx.exclude_from_reports ? "Include in reports" : "Exclude from reports",
+                              ariaLabel: tx.exclude_from_reports ? "Include transaction in reports" : "Exclude transaction from reports",
+                              icon: <EyeOff />, onSelect: () => handleToggleExclude(tx) },
+                          ] : []),
+                          { label: "Delete", ariaLabel: "Delete transaction", icon: <Trash2 />, destructive: true, onSelect: () => handleDelete([tx.id]) },
+                        ];
                         return (
                           <TableRow key={tx.id} className={cn("group", tx.exclude_from_reports && "opacity-60")}>
                             {reviewOnly && (
@@ -1364,6 +1426,10 @@ export default function Transactions() {
                             )}
                             <TableCell className="text-sm tabular-nums text-muted-foreground whitespace-nowrap">
                               {formatDate(tx.date)}
+                              {/* Compact: the account is a second line under the date. */}
+                              {isCompactTable && (
+                                <div className="max-w-[10rem] truncate text-xs" title={accountLabel(tx) ?? undefined}>{accountLabel(tx)}</div>
+                              )}
                             </TableCell>
                             <TableCell
                               aria-label={`${t(`txType.${tx.type}`)} ${USD.format(tx.amount_usd)}`}
@@ -1371,6 +1437,9 @@ export default function Transactions() {
                                 "text-right text-sm font-semibold tabular-nums whitespace-nowrap",
                                 txAmountClass(tx.type)
                               )}>
+                              {/* Compact has no Type column: colour and sign tell expense
+                                  from income, and a transfer gets the ⇄ icon. */}
+                              {isCompactTable && tx.type === "transfer" && <TransferIcon />}
                               {txSign(tx.type)}{USD.format(tx.amount_usd)}
                             </TableCell>
                             <TableCell className="text-sm">
@@ -1399,61 +1468,62 @@ export default function Transactions() {
                                     <EyeOff className="w-2.5 h-2.5" /> {t("tx.notInReports")}
                                   </Badge>
                                 )}
+                                {/* Compact: the Labels column folds in here (edited in the
+                                    edit sheet). */}
+                                {isCompactTable && tx.tags.map((tag) => (
+                                  <span key={tag.id} className={cn("max-w-[8rem] truncate rounded-full px-2 text-[10px] leading-4", tagColor(tag.id))}
+                                    title={tag.name}>
+                                    {tag.name}
+                                  </span>
+                                ))}
                               </div>
                             </TableCell>
-                            <TableCell className="text-sm text-muted-foreground">
-                              {/* A block with a max width: a table cell ignores max-width. */}
-                              <div className="max-w-[10rem] truncate" title={accountLabel(tx) ?? undefined}>{accountLabel(tx)}</div>
-                            </TableCell>
-                            <TableCell className="w-[180px] max-w-[180px]">
-                              <TagPicker
-                                singleLine
-                                allTags={allTags}
-                                selectedIds={tx.tags.map((t) => t.id)}
-                                onChange={(ids) => handleTagChange(tx.id, ids)}
-                                onCreate={createTag}
-                              />
-                            </TableCell>
-                            <TableCell>
-                              <Badge variant="outline" className="text-xs">
-                                {t(`txType.${tx.type}`)}
-                              </Badge>
-                            </TableCell>
+                            {!isCompactTable && <>
+                              <TableCell className="text-sm text-muted-foreground">
+                                {/* A block with a max width: a table cell ignores max-width. */}
+                                <div className="max-w-[10rem] truncate" title={accountLabel(tx) ?? undefined}>{accountLabel(tx)}</div>
+                              </TableCell>
+                              <TableCell className="w-[180px] max-w-[180px]">
+                                <TagPicker
+                                  singleLine
+                                  allTags={allTags}
+                                  selectedIds={tx.tags.map((t) => t.id)}
+                                  onChange={(ids) => handleTagChange(tx.id, ids)}
+                                  onCreate={createTag}
+                                />
+                              </TableCell>
+                              <TableCell>
+                                <Badge variant="outline" className="text-xs">
+                                  {t(`txType.${tx.type}`)}
+                                </Badge>
+                              </TableCell>
+                            </>}
                             <TableCell className="w-px">
-                              {/* At most Edit plus [Approve | ⋯]: everything else is in the ⋯ menu,
-                                  so the row never forces the table to scroll sideways. */}
-                              <div className="flex items-center justify-end gap-0.5">
-                                <Button aria-label="Edit transaction" variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit(tx)}>
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </Button>
-                                <div className={cn("flex items-center", tx.needs_review && "rounded-md border")}>
+                              {isCompactTable ? (
+                                // Compact: just ⋯ (Approve first, then Edit), plus the small
+                                // ✓ on a row that needs review.
+                                <div className="flex items-center justify-end gap-0.5">
                                   <ApproveButton tx={tx} t={t} onApprove={handleApprove} disabled={reviewBusy} />
                                   <RowActionsMenu label={`More actions for ${tx.description || "transaction"}`} actions={[
-                                    ...(tx.type !== "transfer" ? [
-                                      { label: "Always categorize like this", ariaLabel: `Always categorize like this: ${tx.description || "transaction"}`,
-                                        icon: <Wand2 />, onSelect: () => startRuleFrom(tx.id) },
-                                      { label: isSplitTx(tx) ? "Edit split" : "Split",
-                                        ariaLabel: `${isSplitTx(tx) ? "Edit split of" : "Split"} ${tx.description || "transaction"}`,
-                                        icon: <Split />, onSelect: () => setSplitTx(tx) },
-                                    ] : []),
-                                    ...(tx.type !== "transfer" && !isSplitTx(tx) && !tx.pending ? [
-                                      { label: "Convert to transfer…", ariaLabel: `Convert ${tx.description || "transaction"} to a transfer`,
-                                        icon: <ArrowLeftRight />, onSelect: () => openConvert(tx) },
-                                    ] : []),
-                                    ...(tx.type === "transfer" && tx.transfer_group_id ? [
-                                      { label: "Convert back to expense/income", ariaLabel: `Convert ${tx.description || "transfer"} back to expense/income`,
-                                        icon: <Undo2 />, onSelect: () => void convertBack(tx.id) },
-                                    ] : []),
-                                    // Exclude-from-reports toggle -- advanced power users only.
-                                    ...(advanced ? [
-                                      { label: tx.exclude_from_reports ? "Include in reports" : "Exclude from reports",
-                                        ariaLabel: tx.exclude_from_reports ? "Include transaction in reports" : "Exclude transaction from reports",
-                                        icon: <EyeOff />, onSelect: () => handleToggleExclude(tx) },
-                                    ] : []),
-                                    { label: "Delete", ariaLabel: "Delete transaction", icon: <Trash2 />, destructive: true, onSelect: () => handleDelete([tx.id]) },
+                                    ...(tx.needs_review ? [{ label: t("tx.approve"), ariaLabel: `Approve ${tx.description || "transaction"}`,
+                                      icon: <Check />, disabled: reviewBusy, onSelect: () => void handleApprove(tx) }] : []),
+                                    { label: "Edit", ariaLabel: "Edit transaction", icon: <Pencil />, onSelect: () => openEdit(tx) },
+                                    ...moreActions,
                                   ]} />
                                 </div>
-                              </div>
+                              ) : (
+                                /* At most Edit plus [Approve | ⋯]: everything else is in the ⋯ menu,
+                                   so the row never forces the table to scroll sideways. */
+                                <div className="flex items-center justify-end gap-0.5">
+                                  <Button aria-label="Edit transaction" variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit(tx)}>
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </Button>
+                                  <div className={cn("flex items-center", tx.needs_review && "rounded-md border")}>
+                                    <ApproveButton tx={tx} t={t} onApprove={handleApprove} disabled={reviewBusy} />
+                                    <RowActionsMenu label={`More actions for ${tx.description || "transaction"}`} actions={moreActions} />
+                                  </div>
+                                </div>
+                              )}
                             </TableCell>
                           </TableRow>
                         );
@@ -1464,7 +1534,7 @@ export default function Transactions() {
                 )}
 
                 {/* List view (< 768px): tappable rows open the edit form */}
-                {isCompact && (
+                {isPhone && (
                 <div className="rounded-lg border divide-y">
                   {(() => {
                     // Rows are date-desc; insert a date-group header whenever the day
@@ -1507,8 +1577,9 @@ export default function Transactions() {
                       const { tx } = row;
                       const catText = categoryText(tx, t("txType.transfer"));
                       const monoLabel = catText || tx.description || t("tx.uncategorized");
-                      // The category slot says "Uncategorized" rather than staying empty.
-                      const sub = [accountLabel(tx), catText ?? t("tx.uncategorized")].filter(Boolean).join(" · ");
+                      // Category · account. The category slot says "Uncategorized"
+                      // rather than staying empty.
+                      const sub = [catText ?? t("tx.uncategorized"), accountLabel(tx)].filter(Boolean).join(" · ");
                       out.push(
                         <div key={`m-${tx.id}`}>
                         <button
