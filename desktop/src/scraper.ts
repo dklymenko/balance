@@ -8,7 +8,7 @@ import { flushAmazonSignIn } from "./amazonSession";
 import {
   detailsReadyScript, invoiceTotalScript, wholeFoodsDetailsScript, wholeFoodsDetailsUrl, wholeFoodsInvoiceUrl,
 } from "./wholeFoodsDetails";
-import { allTargetsCovered } from "./scrapeWindow";
+import { couldMatchWholeFoods, effectiveOldestIso, pagingDone } from "./scrapeWindow";
 
 // The scrape window is a real, visible browser the user signs in to; the
 // packaged app's isolated session persists between runs. Cookie values are
@@ -56,6 +56,8 @@ export async function scrapeAmazonOrders(w: ScrapeWindow): Promise<AmazonOrder[]
 
   try {
     const collected: AmazonOrder[] = [];
+    const oldestIso = effectiveOldestIso(w);
+    const targets = w.targets?.length ? w.targets : null;
     for (let pageNum = 0; pageNum < MAX_PAGES; pageNum++) {
       const startIndex = pageNum * PAGE_SIZE;
       const url = startIndex === 0 ? ORDER_HISTORY_URL : `${ORDER_HISTORY_URL}?startIndex=${startIndex}`;
@@ -70,20 +72,23 @@ export async function scrapeAmazonOrders(w: ScrapeWindow): Promise<AmazonOrder[]
       let oldestOnPage: string | null = null;
       for (const o of orders) {
         if (!oldestOnPage || o.order_date < oldestOnPage) oldestOnPage = o.order_date;
-        if (o.order_date < w.oldestIso) continue;
+        if (o.order_date < oldestIso) continue;
         if (o.order_date > w.newestIso) continue;
         collected.push(o);
       }
       // Pages are newest-first; once a page reaches past the window's lower
       // bound there is nothing older worth fetching. Nor once every charge
-      // being matched already has an order of its amount.
-      if (oldestOnPage && oldestOnPage < w.oldestIso) break;
-      if (w.targets?.length && allTargetsCovered(w.targets, collected)) break;
+      // being matched has its order or is out of reach of older pages.
+      if (oldestOnPage && oldestOnPage < oldestIso) break;
+      if (targets && oldestOnPage && pagingDone(targets, collected, oldestOnPage)) break;
     }
+    // With targets, open only the Whole Foods orders that could match one of
+    // them; the rest are never read, and orders without a total are dropped.
+    const worthOpening = (o: AmazonOrder) => !targets || couldMatchWholeFoods(o, targets);
 
     // Whole Foods cards that show no total: read it from the order's invoice.
     // An order whose total stays unknown cannot match a charge and is dropped.
-    for (const order of collected.filter(o => o.needs_total)) {
+    for (const order of collected.filter(o => o.needs_total && worthOpening(o))) {
       const url = order.amazon_order_id ? wholeFoodsInvoiceUrl(order.amazon_order_id) : null;
       if (!url || win.isDestroyed()) continue;
       try {
@@ -104,7 +109,8 @@ export async function scrapeAmazonOrders(w: ScrapeWindow): Promise<AmazonOrder[]
     // Whole Foods orders: the list card has no prices, so read each order's
     // details page in this same window (Amazon-only navigation still applies).
     // A page that does not load in time is skipped, never fatal.
-    const wholeFoods = collected.filter(o => o.whole_foods && o.amazon_order_id).slice(0, MAX_WHOLE_FOODS_ORDERS);
+    const wholeFoods = collected.filter(o => o.whole_foods && o.amazon_order_id && worthOpening(o))
+      .slice(0, MAX_WHOLE_FOODS_ORDERS);
     for (const order of wholeFoods) {
       const url = wholeFoodsDetailsUrl(order.amazon_order_id!);
       if (!url || win.isDestroyed()) continue;
