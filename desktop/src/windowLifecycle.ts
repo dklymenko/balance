@@ -14,12 +14,13 @@ interface Size {
   height: number;
 }
 
-// The Transactions table, its row actions and the Accounts rail need about
-// 1280px; below 1024px the page falls back to its compact layout. The main
-// window opens wide and never shrinks past the minimum, both clamped to the
+// The interface follows the window width: the full Transactions table with
+// the Accounts rail from 1280px, the compact table from 768px, and the phone
+// layout (a card per transaction) below that, down to 420px. The main window
+// opens wide and never shrinks past the minimum, both clamped to the
 // display's work area so a small screen still gets a window that fits.
 export const MAIN_WINDOW_DEFAULT: Size = { width: 1440, height: 960 };
-export const MAIN_WINDOW_MIN: Size = { width: 1024, height: 640 };
+export const MAIN_WINDOW_MIN: Size = { width: 420, height: 560 };
 
 export function mainWindowSize(workArea: Size): Size & { minWidth: number; minHeight: number } {
   const minWidth = Math.min(MAIN_WINDOW_MIN.width, workArea.width);
