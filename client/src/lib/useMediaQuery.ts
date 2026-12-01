@@ -18,3 +18,19 @@ export function useMediaQuery(query: string): boolean {
   }, [query]);
   return matches;
 }
+
+// Layout steps follow the window width only (never the device), at Tailwind's
+// default breakpoints: below md (768px) the phone layout, below lg (1024px)
+// the compact table, from xl (1280px) the Accounts rail.
+export const PHONE_QUERY = "(max-width: 767px)";
+export const COMPACT_QUERY = "(max-width: 1023px)";
+
+// Phone layout: one card per transaction, edit sheet, report drill-in.
+export function usePhoneLayout(): boolean {
+  return useMediaQuery(PHONE_QUERY);
+}
+
+// Compact layout (below 1024px), which includes the phone layout.
+export function useCompactLayout(): boolean {
+  return useMediaQuery(COMPACT_QUERY);
+}

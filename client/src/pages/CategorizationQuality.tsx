@@ -150,7 +150,7 @@ export default function CategorizationQuality() {
           )}
 
           <div className="rounded-lg border overflow-x-auto">
-            <Table>
+            <Table className="max-sm:[&_td]:px-2 max-sm:[&_th]:px-2 max-sm:[&_th]:text-xs">
               <TableHeader>
                 <TableRow>
                   <TableHead>Source</TableHead>

@@ -170,7 +170,7 @@ export default function AccountForm({ open, onClose, onSave, initial, title, isE
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label>Type</Label>
               <Select value={accountType} onValueChange={(v) => handleTypeChange(v as AccountType)}>
@@ -198,7 +198,7 @@ export default function AccountForm({ open, onClose, onSave, initial, title, isE
 
           {!isRSU && (
             <>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {isEdit ? (
                   // Existing balances come from the ledger; changing one is a
                   // Correction transaction, never a direct edit.
@@ -270,7 +270,7 @@ export default function AccountForm({ open, onClose, onSave, initial, title, isE
           )}
 
           {isRSU && (
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
                 <Label htmlFor="ticker">Ticker</Label>
                 <Input
