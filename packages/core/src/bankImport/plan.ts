@@ -59,11 +59,13 @@ export interface PlanAccountImportInput {
 
 export const DUPLICATE_WINDOW_DAYS = 3;
 
-// The description a ledger row gets from a feed row: the payee when the bank
-// sent one, else the cleaned bank description. Writers must use this so the
-// planner's description comparison sees what is actually stored.
+// The description a ledger row gets from a feed row: the bank's own
+// description, cleaned of whitespace, never the provider's shortened payee
+// ("FIDELITY HSA CLAIM 0412", not "Fidelity"). The full text is what the person
+// recognises and what categorization learns merchants from. Writers must use
+// this so the planner's description comparison sees what is actually stored.
 export function ledgerDescription(tx: FeedTransaction): string {
-  return tx.payee ?? tx.description;
+  return tx.description;
 }
 
 export function normalizeDescription(s: string): string {

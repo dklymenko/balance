@@ -571,14 +571,22 @@ export default function TransactionForm({
 
           {!isTransfer && !isSplit && (
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
                 <Label>Category</Label>
-                {isEditing && initial?.type !== "transfer" && (
-                  <Button type="button" variant="ghost" size="sm" className="h-auto gap-1 px-0 text-sm text-primary hover:bg-transparent hover:underline"
-                    disabled={!amountValid} onClick={() => setSplitOpen(true)}>
-                    <Split className="h-3.5 w-3.5" /> {initial?.split_suggestion?.length ? "Usually split" : "Split"}
-                  </Button>
-                )}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  {isEditing && onMakeRule && initial?.type !== "transfer" && (
+                    <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-sm text-primary hover:bg-transparent hover:underline"
+                      onClick={onMakeRule}>
+                      Always categorize like this
+                    </Button>
+                  )}
+                  {isEditing && initial?.type !== "transfer" && (
+                    <Button type="button" variant="ghost" size="sm" className="h-auto gap-1 px-0 text-sm text-primary hover:bg-transparent hover:underline"
+                      disabled={!amountValid} onClick={() => setSplitOpen(true)}>
+                      <Split className="h-3.5 w-3.5" /> {initial?.split_suggestion?.length ? "Usually split" : "Split"}
+                    </Button>
+                  )}
+                </div>
               </div>
               {categoryId === null && suggested.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5" aria-label="Suggested categories">
@@ -772,24 +780,20 @@ export default function TransactionForm({
 
           {saveError && <p role="alert" className="text-sm text-destructive">{saveError}</p>}
 
-          {isEditing && onMakeRule && !isTransfer && initial?.type !== "transfer" && (
-            <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-sm text-primary hover:bg-transparent hover:underline"
-              onClick={onMakeRule}>
-              Always categorize like this
-            </Button>
-          )}
-          {isEditing && initial?.type !== "transfer" && onConvertToTransfer && (
-            <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-sm text-primary hover:bg-transparent hover:underline"
-              onClick={onConvertToTransfer}>
-              Convert to transfer…
-            </Button>
-          )}
-          {isEditing && initial?.type === "transfer" && onConvertFromTransfer && (
-            <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-sm text-primary hover:bg-transparent hover:underline"
-              onClick={onConvertFromTransfer}>
-              Convert back to expense/income
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            {isEditing && initial?.type !== "transfer" && onConvertToTransfer && (
+              <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-sm text-primary hover:bg-transparent hover:underline"
+                onClick={onConvertToTransfer}>
+                Convert to transfer…
+              </Button>
+            )}
+            {isEditing && initial?.type === "transfer" && onConvertFromTransfer && (
+              <Button type="button" variant="ghost" size="sm" className="h-auto px-0 text-sm text-primary hover:bg-transparent hover:underline"
+                onClick={onConvertFromTransfer}>
+                Convert back to expense/income
+              </Button>
+            )}
+          </div>
 
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
