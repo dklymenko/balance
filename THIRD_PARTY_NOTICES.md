@@ -214,8 +214,8 @@ SOFTWARE.
 | react-redux | 9.2.0 | MIT |
 | react-remove-scroll | 2.7.2 | MIT |
 | react-remove-scroll-bar | 2.3.8 | MIT |
-| react-router | 7.18.2 | MIT |
-| react-router-dom | 7.18.2 | MIT |
+| react-router | 7.18.7 | MIT |
+| react-router-dom | 7.18.7 | MIT |
 | react-style-singleton | 2.2.3 | MIT |
 | readable-stream | 3.6.2 | MIT |
 | recharts | 3.8.1 | MIT |
@@ -229,7 +229,7 @@ SOFTWARE.
 | semver | 7.7.4 | ISC |
 | send | 1.2.1 | MIT |
 | serve-static | 2.2.1 | MIT |
-| set-cookie-parser | 2.7.2 | MIT |
+| set-cookie-parser | 2.7.3 | MIT |
 | setprototypeof | 1.2.0 | ISC |
 | side-channel | 1.1.1 | MIT |
 | side-channel-list | 1.0.1 | MIT |
@@ -5373,7 +5373,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### react-router 7.18.2
+### react-router 7.18.7
 
 Declared license: MIT
 
@@ -5403,7 +5403,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### react-router-dom 7.18.2
+### react-router-dom 7.18.7
 
 Declared license: MIT
 
@@ -5825,7 +5825,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### set-cookie-parser 2.7.2
+### set-cookie-parser 2.7.3
 
 Declared license: MIT
 
