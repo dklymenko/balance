@@ -120,7 +120,10 @@ describe("Whole Foods orders in the Amazon match review", () => {
     expect(await screen.findByRole("link", { name: "Choose Amazon account" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Match now" }));
     await screen.findByTestId("wholefoods-31");
-    expect(scrape).toHaveBeenCalledWith({ oldestIso: "2026-08-28", newestIso: "2026-11-26" });
+    expect(scrape).toHaveBeenCalledWith({
+      oldestIso: "2026-08-28", newestIso: "2026-11-26",
+      targets: [{ date: "2026-11-26", amount_usd: 18.43, whole_foods: true }],
+    });
     expect(callsTo("/api/imports/amazon-match")).toHaveLength(0);
   });
 

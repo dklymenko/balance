@@ -249,7 +249,13 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
         const bridge = getDesktopBridge();
         if (!bridge) throw new Error("Amazon matching needs the Balance Desktop app.");
         const all = [...candidates, ...wholeFoods];
-        const scrapedOrders = await bridge.scrapeAmazon(scrapeWindowFor(all.map(c => c.date))!);
+        // The charges go along as targets so the scrape stops paging once
+        // each has an order of its amount.
+        const targets = [
+          ...candidates.map(c => ({ date: c.date, amount_usd: c.amount_fx, whole_foods: false })),
+          ...wholeFoods.map(c => ({ date: c.date, amount_usd: c.amount_fx, whole_foods: true })),
+        ];
+        const scrapedOrders = await bridge.scrapeAmazon({ ...scrapeWindowFor(all.map(c => c.date))!, targets });
         // Whole Foods orders are store purchases, never an Amazon-account charge.
         const orders = scrapedOrders.filter(o => !o.whole_foods)
           .map(o => ({ amazon_order_id: o.amazon_order_id, order_date: o.order_date, amount_usd: o.amount_usd, items: o.items }));

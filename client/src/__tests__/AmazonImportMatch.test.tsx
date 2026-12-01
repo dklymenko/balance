@@ -117,7 +117,11 @@ describe("AmazonImportBanner", () => {
     expect(await within(dialog).findByText("Echo Dot (+1 more)")).toBeInTheDocument();
     expect(within(dialog).getByText("no Amazon order found")).toBeInTheDocument();
     // Same scrape window rule as CSV import: newest charge back to oldest - 90 days.
-    expect(scrape).toHaveBeenCalledWith({ oldestIso: "2026-08-12", newestIso: "2026-11-20" });
+    // The charges go along so the scrape can stop paging once each has an order.
+    expect(scrape).toHaveBeenCalledWith({
+      oldestIso: "2026-08-12", newestIso: "2026-11-20",
+      targets: CANDIDATES.map(c => ({ date: c.date, amount_usd: c.amount_fx, whole_foods: false })),
+    });
     expect(callsTo("/api/imports/amazon-match", "POST")[0].body).toMatchObject({
       rows: [
         { _id: "11", date: "2026-11-20", amount: "22.22", description: "AMAZON MKTPL*2K4LN", type: "debit" },
