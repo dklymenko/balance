@@ -56,6 +56,8 @@ interface MatchResult {
 export const SYNC_POLL_MS = 30_000;
 export const SYNC_DEBOUNCE_MS = 2_000;
 
+// Marks charges the user skipped or confirmed in the review; the server
+// forgets them after a week. A run that found no order leaves a charge alone.
 async function markTried(ids: number[]): Promise<void> {
   if (ids.length === 0) return;
   await fetch("/api/imports/amazon-candidates/tried", {
@@ -66,6 +68,23 @@ async function markTried(ids: number[]): Promise<void> {
 }
 
 
+// "Not now" hides the banner until tomorrow on this machine, without marking
+// any charge.
+const HIDDEN_KEY = "balance.amazonBanner.hiddenOn";
+
+function todayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function hiddenToday(): boolean {
+  try { return localStorage.getItem(HIDDEN_KEY) === todayIso(); } catch { return false; }
+}
+
+function hideForToday(): void {
+  try { localStorage.setItem(HIDDEN_KEY, todayIso()); } catch { /* hidden for this session only */ }
+}
+
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
@@ -75,12 +94,16 @@ interface BannerProps {
   onUpdated: () => void;
   // Categories offered in the review step.
   categories?: Category[];
+  // Bumped by the "Match Amazon orders" action: runs the match over every
+  // recent candidate, including ones skipped earlier, even with no banner.
+  matchRequest?: number;
 }
 
-export default function AmazonImportBanner({ onUpdated, categories = [] }: BannerProps) {
+export default function AmazonImportBanner({ onUpdated, categories = [], matchRequest = 0 }: BannerProps) {
   const desktop = getDesktopBridge();
   const [data, setData] = useState<CandidatesResponse | null>(null);
-  const [dismissed, setDismissed] = useState(false);
+  const [dismissed, setDismissed] = useState(hiddenToday);
+  const [notice, setNotice] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const dialogOpenRef = useRef(false);
   useEffect(() => { dialogOpenRef.current = dialogOpen; }, [dialogOpen]);
@@ -92,11 +115,40 @@ export default function AmazonImportBanner({ onUpdated, categories = [] }: Banne
       const body = await res.json() as CandidatesResponse;
       if (!Array.isArray(body?.candidates)) return;
       setData(body);
-      setDismissed(false);
+      setDismissed(hiddenToday());
     } catch {
       // Detection is a convenience; a failure just means no banner.
     }
   }, []);
+
+  // The explicit action: load every candidate (skipped ones too) and open the
+  // review straight away, or say there is nothing to match.
+  const handled = useRef(0);
+  useEffect(() => {
+    if (!desktop || matchRequest <= handled.current) return;
+    handled.current = matchRequest;
+    void (async () => {
+      try {
+        const res = await fetch("/api/imports/amazon-candidates?all=1");
+        const body = res.ok ? await res.json() as CandidatesResponse : null;
+        if (!body || !Array.isArray(body.candidates)) throw new Error();
+        setData(body);
+        const wf = body.wholefoods?.length ?? 0;
+        const amazon = body.account_id === null ? 0 : body.candidates.length;
+        if (amazon + wf > 0) {
+          setNotice(null);
+          setDismissed(true);
+          setDialogOpen(true);
+        } else {
+          setDismissed(false);
+          setNotice(body.candidates.length > 0 ? null
+            : "No Amazon or Whole Foods charges from the last 90 days to match.");
+        }
+      } catch {
+        setNotice("Couldn't look for Amazon charges. Please try again.");
+      }
+    })();
+  }, [desktop, matchRequest]);
 
   useEffect(() => {
     if (!desktop) return;
@@ -134,6 +186,14 @@ export default function AmazonImportBanner({ onUpdated, categories = [] }: Banne
   }, [desktop, load]);
 
   const wholeFoods = data?.wholefoods ?? [];
+  if (desktop && notice) {
+    return (
+      <div role="status" className="mb-3 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm text-muted-foreground">
+        <span className="flex items-center gap-2"><ShoppingBag className="h-4 w-4 shrink-0" aria-hidden />{notice}</span>
+        <Button size="sm" variant="ghost" onClick={() => setNotice(null)}>Dismiss</Button>
+      </div>
+    );
+  }
   if (!desktop || !data || data.candidates.length + wholeFoods.length === 0) {
     return null;
   }
@@ -155,9 +215,9 @@ export default function AmazonImportBanner({ onUpdated, categories = [] }: Banne
     message = `${plural(count, "Amazon charge")} and ${plural(wfCount, "Whole Foods charge")} can be matched to your orders`;
   }
 
-  async function notNow() {
+  function notNow() {
     setDismissed(true);
-    try { await markTried([...data!.candidates, ...wholeFoods].map(c => c.id)); } catch { /* shown again next time */ }
+    hideForToday();
   }
 
   return (
@@ -177,7 +237,7 @@ export default function AmazonImportBanner({ onUpdated, categories = [] }: Banne
             {canMatch && (
               <Button size="sm" onClick={() => { setDismissed(true); setDialogOpen(true); }}>Match now</Button>
             )}
-            <Button size="sm" variant="ghost" onClick={() => void notNow()}>Not now</Button>
+            <Button size="sm" variant="ghost" onClick={notNow}>Not now</Button>
           </span>
         </div>
       )}
@@ -341,9 +401,6 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
         setSelected(new Set([...preview.filter(r => r.summary).map(r => r.id), ...wf.map(m => wfKey(m.transaction.id))]));
         setScraped(scrapedCount);
         await Promise.all(wf.map(m => refreshProposal(m, nextItemCats[m.transaction.id])));
-        // Every charge in this run has now been tried: matched ones are
-        // confirmed (or deliberately left) here, unmatched ones stay as is.
-        await markTried(all.map(c => c.id)).catch(() => {});
       } catch (e) {
         setError(`Error: ${(e as Error).message}`);
       } finally {
@@ -389,6 +446,20 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
     return !p || p.parts.length === 0 || p.parts.some(part => part.categoryId === null);
   });
 
+  // Matched charges the user unticked: skipped on purpose, so not offered
+  // again for a week. Unmatched charges stay eligible.
+  function skippedIds(): number[] {
+    return [
+      ...(results ?? []).filter(r => r.summary && !selected.has(r.id)).map(r => Number(r.id)),
+      ...wfMatches.filter(m => !selected.has(wfKey(m.transaction.id))).map(m => m.transaction.id),
+    ];
+  }
+
+  function close() {
+    void markTried(skippedIds()).catch(() => {});
+    onClose(false);
+  }
+
   async function confirm() {
     if (!results) return;
     setSaving(true);
@@ -418,6 +489,7 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
       }).catch(() => null);
       if (!res?.ok) failed += 1;
     }
+    const confirmedIds = results.filter(r => selected.has(r.id) && r.summary).map(r => Number(r.id));
     const doneOrders: string[] = [];
     for (const m of selectedWf) {
       const res = await fetch(`/api/transactions/${m.transaction.id}`, {
@@ -433,6 +505,7 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
       setError(`Error: ${plural(failed, "charge")} could not be updated.`);
       return;
     }
+    await markTried([...confirmedIds, ...selectedWf.map(m => m.transaction.id), ...skippedIds()]).catch(() => {});
     onClose(true);
   }
 
@@ -444,7 +517,7 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
   const runCount = candidates.length + wholeFoods.length;
 
   return (
-    <Dialog open onOpenChange={v => !v && !saving && onClose(false)}>
+    <Dialog open onOpenChange={v => !v && !saving && close()}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>Match Amazon charges to your orders</DialogTitle>
@@ -521,7 +594,7 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
           <p className="text-sm text-amber-700 dark:text-amber-300">Choose a category for every Whole Foods item before saving.</p>
         )}
         <DialogFooter className="sm:justify-between">
-          <Button variant="outline" onClick={() => onClose(false)} disabled={saving}>Close</Button>
+          <Button variant="outline" onClick={close} disabled={saving}>Close</Button>
           {results && matchedCount > 0 && (
             <Button onClick={() => void confirm()} disabled={saving || selectedCount === 0 || wfBlocked}>
               {saving ? "Updating…" : `Update ${plural(selectedCount, "charge")}`}

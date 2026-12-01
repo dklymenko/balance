@@ -36,7 +36,7 @@ function stubFetch() {
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ url: String(url), method, body });
     let json: unknown = { ok: true };
-    if (url === "/api/imports/amazon-candidates") json = candidatesBody;
+    if (url === "/api/imports/amazon-candidates" || url === "/api/imports/amazon-candidates?all=1") json = candidatesBody;
     if (url === "/api/transactions/suggest-categories") json = suggestBody;
     if (url === "/api/imports/amazon-match") {
       json = {
@@ -54,8 +54,8 @@ function setBridge(extra: Record<string, unknown> = {}) {
   return scrapeAmazon;
 }
 
-function renderBanner(onUpdated = vi.fn(), categories: Category[] = CATEGORIES) {
-  render(<MemoryRouter><AmazonImportBanner onUpdated={onUpdated} categories={categories} /></MemoryRouter>);
+function renderBanner(onUpdated = vi.fn(), categories: Category[] = CATEGORIES, matchRequest = 0) {
+  render(<MemoryRouter><AmazonImportBanner onUpdated={onUpdated} categories={categories} matchRequest={matchRequest} /></MemoryRouter>);
   return onUpdated;
 }
 
@@ -72,6 +72,7 @@ afterEach(() => {
   delete (window as unknown as { balanceDesktop?: unknown }).balanceDesktop;
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  localStorage.clear();
 });
 
 describe("AmazonImportBanner", () => {
@@ -89,14 +90,58 @@ describe("AmazonImportBanner", () => {
     expect(callsTo("/api/imports/amazon-match", "POST")).toHaveLength(0);
   });
 
-  it("Not now marks the charges tried and hides the banner", async () => {
+  it("Not now hides the banner for today without marking any charge", async () => {
     const scrape = setBridge();
     renderBanner();
     await userEvent.click(await screen.findByRole("button", { name: "Not now" }));
     expect(screen.queryByText(/Amazon charges can be matched/)).toBeNull();
-    await waitFor(() => expect(callsTo("/api/imports/amazon-candidates/tried", "POST")).toHaveLength(1));
-    expect(callsTo("/api/imports/amazon-candidates/tried", "POST")[0].body).toEqual({ ids: [11, 12] });
+    expect(callsTo("/api/imports/amazon-candidates/tried", "POST")).toHaveLength(0);
     expect(scrape).not.toHaveBeenCalled();
+  });
+
+  it("stays hidden on a later visit the same day after Not now", async () => {
+    setBridge();
+    const d = new Date();
+    localStorage.setItem("balance.amazonBanner.hiddenOn",
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
+    renderBanner();
+    await waitFor(() => expect(callsTo("/api/imports/amazon-candidates")).toHaveLength(1));
+    expect(screen.queryByText(/Amazon charges can be matched/)).toBeNull();
+    localStorage.setItem("balance.amazonBanner.hiddenOn", "2000-01-01");
+  });
+
+  it("a run leaves unmatched charges eligible; an unticked match is skipped on Close", async () => {
+    setBridge();
+    renderBanner();
+    await userEvent.click(await screen.findByRole("button", { name: "Match now" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Echo Dot (+1 more)");
+    await waitFor(() => expect(callsTo("/api/transactions/suggest-categories", "POST")).toHaveLength(1));
+    expect(callsTo("/api/imports/amazon-candidates/tried", "POST")).toHaveLength(0);
+    await userEvent.click(within(dialog).getAllByRole("checkbox")[0]);
+    await userEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).find(b => b.textContent === "Close")!);
+    await waitFor(() => expect(callsTo("/api/imports/amazon-candidates/tried", "POST")[0]?.body).toEqual({ ids: [11] }));
+  });
+
+  it("Match Amazon orders runs the match over every candidate, even with the banner hidden", async () => {
+    const scrape = setBridge();
+    localStorage.setItem("balance.amazonBanner.hiddenOn", "9999-12-31");
+    const ui = (n: number) => <MemoryRouter><AmazonImportBanner onUpdated={vi.fn()} categories={CATEGORIES} matchRequest={n} /></MemoryRouter>;
+    const { rerender } = render(ui(0));
+    expect(screen.queryByText(/Amazon charges can be matched/)).toBeNull();
+    rerender(ui(1));
+    const dialog = await screen.findByRole("dialog");
+    expect(callsTo("/api/imports/amazon-candidates?all=1")).toHaveLength(1);
+    await within(dialog).findByText("Echo Dot (+1 more)");
+    expect(scrape).toHaveBeenCalledOnce();
+  });
+
+  it("Match Amazon orders says so when there is nothing to match", async () => {
+    setBridge();
+    candidatesBody = { account_id: 3, candidates: [] };
+    renderBanner(vi.fn(), CATEGORIES, 1);
+    expect(await screen.findByText("No Amazon or Whole Foods charges from the last 90 days to match.")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("asks for the Amazon account when none is designated", async () => {
@@ -129,7 +174,8 @@ describe("AmazonImportBanner", () => {
       ],
       orders: [],
     });
-    await waitFor(() => expect(callsTo("/api/imports/amazon-candidates/tried", "POST")[0]?.body).toEqual({ ids: [11, 12] }));
+    // Finding (or not finding) orders marks nothing; only the review does.
+    expect(callsTo("/api/imports/amazon-candidates/tried", "POST")).toHaveLength(0);
 
     // No suggestion for the item summary: the picker starts empty.
     await waitFor(() => expect(callsTo("/api/transactions/suggest-categories", "POST")).toHaveLength(1));
@@ -140,6 +186,8 @@ describe("AmazonImportBanner", () => {
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Update 1 charge" }));
     await waitFor(() => expect(onUpdated).toHaveBeenCalledOnce());
+    // The confirmed charge is remembered; the unmatched one stays eligible.
+    expect(callsTo("/api/imports/amazon-candidates/tried", "POST")[0].body).toEqual({ ids: [11] });
 
     const patches = calls.filter(c => c.method === "PATCH");
     expect(patches).toHaveLength(1);
