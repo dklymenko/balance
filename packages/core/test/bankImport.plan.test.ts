@@ -204,12 +204,18 @@ describe("planAccountImport", () => {
     expect(p.inserts.map((i) => i.possibleDuplicateOf)).toEqual([null, uuidOf("C1")]);
   });
 
-  it("compares the payee when the bank sent one, since that is what the ledger stores", () => {
-    const p = plan(
-      [feed("NEW", "2026-11-21", -2500, { description: "SQ *BISTRO 0042", payee: "The Bistro" })],
-      [imported("OLD", "2026-11-20", -2500)],
+  it("compares the bank's description, not the payee, since that is what the ledger stores", () => {
+    const tx = { description: "SQ *BISTRO 0042", payee: "The Bistro" };
+    const same = plan(
+      [feed("NEW", "2026-11-21", -2500, tx)],
+      [imported("OLD", "2026-11-20", -2500, { description: "SQ *BISTRO 0042" })],
     );
-    expect(p.inserts[0].possibleDuplicateOf).toBe(uuidOf("OLD"));
+    expect(same.inserts[0].possibleDuplicateOf).toBe(uuidOf("OLD"));
+    const payeeOnly = plan(
+      [feed("NEW", "2026-11-21", -2500, tx)],
+      [imported("OLD", "2026-11-20", -2500, { description: "The Bistro" })],
+    );
+    expect(payeeOnly.inserts[0].possibleDuplicateOf).toBeNull();
   });
 
   it("produces the same order regardless of input order", () => {
