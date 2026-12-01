@@ -47,16 +47,17 @@ async function setup() {
 }
 
 describe("GET /api/imports/amazon-candidates (Whole Foods)", () => {
-  it("lists posted, unsplit Whole Foods charges awaiting review on any account", async () => {
+  it("lists unsplit Whole Foods charges awaiting review on any account, pending ones too", async () => {
     const { app, imported } = await setup();
     const wf = imported();
     const raw = imported({ description: "WHOLEFDS PAL #10234" });
-    imported({ pending: true });
+    const pending = imported({ pending: true });
     imported({ needs_review: false });
     imported({ description: "Safeway" });
+    imported({ type: "transfer" });
     const res = await request(app).get("/api/imports/amazon-candidates");
     expect(res.status).toBe(200);
-    expect(res.body.wholefoods.map((c: { id: number }) => c.id).sort()).toEqual([wf.id, raw.id].sort());
+    expect(res.body.wholefoods.map((c: { id: number }) => c.id).sort()).toEqual([wf.id, raw.id, pending.id].sort());
     expect(res.body.wholefoods[0].amount_fx).toBe(103.11);
   });
 
@@ -99,6 +100,14 @@ describe("POST /api/imports/wholefoods/match", () => {
     await request(app).post("/api/imports/wholefoods/done").send({ order_ids: ["113-2286523-7450608"] }).expect(200);
     res = await request(app).post("/api/imports/wholefoods/match").send({ orders: [] });
     expect(res.body.unmatched_orders).toBe(0);
+  });
+
+  it("matches a pending charge only to an order of exactly its amount", async () => {
+    const { app, imported, order } = await setup();
+    const tx = imported({ pending: true });
+    imported({ pending: true, amount_fx: 10312, amount_usd: 10312 });
+    const res = await request(app).post("/api/imports/wholefoods/match").send({ orders: [order()] });
+    expect(res.body.matches.map((m: { transaction: { id: number } }) => m.transaction.id)).toEqual([tx.id]);
   });
 
   it("reports a collapsed read as incomplete and never matches it", async () => {

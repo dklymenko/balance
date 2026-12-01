@@ -289,7 +289,7 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
   // scrapes. Without a designated account it counts raw card descriptors
   // across all accounts so the client can suggest choosing one.
   // `wholefoods`: Whole Foods charges on any account that an order could
-  // split: posted, unsplit and still awaiting review (and not yet tried), or
+  // split: unsplit (pending or posted) and still awaiting review (and not yet tried), or
   // matching a Whole Foods order kept from an earlier run.
   router.get("/amazon-candidates", async (_req, res) => {
     try {
