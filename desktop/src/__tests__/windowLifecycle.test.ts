@@ -10,15 +10,19 @@ describe("main-window restoration after App Lock", () => {
 });
 
 describe("main-window size", () => {
-  it("opens at the default size with a 1024px minimum on a large display", () => {
-    expect(mainWindowSize({ width: 2560, height: 1440 })).toEqual({ width: 1440, height: 960, minWidth: 1024, minHeight: 640 });
+  it("opens at the default size with a 420 × 560 minimum on a large display", () => {
+    expect(mainWindowSize({ width: 2560, height: 1440 })).toEqual({ width: 1440, height: 960, minWidth: 420, minHeight: 560 });
   });
 
   it("fits a smaller display's work area", () => {
-    expect(mainWindowSize({ width: 1280, height: 777 })).toEqual({ width: 1280, height: 777, minWidth: 1024, minHeight: 640 });
+    expect(mainWindowSize({ width: 1280, height: 777 })).toEqual({ width: 1280, height: 777, minWidth: 420, minHeight: 560 });
+  });
+
+  it("can be narrowed to the phone layout on a laptop display", () => {
+    expect(mainWindowSize({ width: 900, height: 600 })).toEqual({ width: 900, height: 600, minWidth: 420, minHeight: 560 });
   });
 
   it("never asks for more than the display offers", () => {
-    expect(mainWindowSize({ width: 900, height: 600 })).toEqual({ width: 900, height: 600, minWidth: 900, minHeight: 600 });
+    expect(mainWindowSize({ width: 400, height: 500 })).toEqual({ width: 400, height: 500, minWidth: 400, minHeight: 500 });
   });
 });

@@ -3,7 +3,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, TrendingDown, TrendingUp, X, Ta
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import ReportFilterBar, { ReportFilterSummary, type ReportFilterState, type ReportTag } from "@/components/ReportFilterPanel";
-import { useMediaQuery } from "@/lib/useMediaQuery";
+import { useMediaQuery, usePhoneLayout } from "@/lib/useMediaQuery";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   ResponsiveContainer, BarChart, Bar, LineChart, Line, ComposedChart, Cell, LabelList,
@@ -1118,6 +1118,10 @@ export default function Reports() {
   const [start, setStart] = useState(initial.start);
   const [end,   setEnd]   = useState(initial.end);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Phone layout (below 768px): the list of reports is the landing page and
+  // opening one replaces it; the back arrow returns to the list.
+  const isPhone = usePhoneLayout();
+  const [phoneOpen, setPhoneOpen] = useState(false);
 
   function handlePeriodChange(p: Exclude<Period, "custom">) {
     setPeriod(p);
@@ -1129,6 +1133,7 @@ export default function Reports() {
   function openReport(id: ReportId) {
     if (!PERIOD_OPTIONS[id].includes(period)) handlePeriodChange("this-month");
     setView(id);
+    setPhoneOpen(true);
   }
 
   useEffect(() => {
@@ -1155,17 +1160,44 @@ export default function Reports() {
 
   const label = rangeLabel(start, end);
 
-  // Two-pane on desktop: a persistent report-type list (left rail) and the
-  // selected report's detail (right). On mobile it drills in -- the list is the
-  // landing page, and opening a report replaces it (back arrow returns).
+  // Two-pane from 1024px: a persistent report-type list (left rail) and the
+  // selected report's detail (right); 768-1023px a strip of report tabs above
+  // the detail. Below 768px it drills in -- the list is the landing page, and
+  // opening a report replaces it (back arrow returns).
   const current = REPORTS.find(r => r.id === view)!;
   const dims = FILTERS[view];
+
+  if (isPhone && !phoneOpen) {
+    return (
+      <PageContainer className="py-4">
+        <h1 className="mb-3 text-lg font-semibold tracking-tight">{t("nav.reports")}</h1>
+        <nav aria-label="Reports" className="divide-y divide-border overflow-hidden rounded-lg border border-border">
+          {REPORTS.map(({ id, icon: Icon }) => (
+            <button key={id} type="button" onClick={() => openReport(id)}
+              className="flex min-h-[48px] w-full items-center gap-3 px-4 py-3 text-left text-sm active:bg-muted">
+              <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1 truncate">{t(`reports.${id}`)}</span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+            </button>
+          ))}
+        </nav>
+      </PageContainer>
+    );
+  }
 
   return (
     <PageContainer className="py-4 lg:py-6">
       <div className="lg:grid lg:grid-cols-[210px_minmax(0,1fr)] lg:gap-8">
-      {/* Report switcher: a horizontal strip on mobile, a persistent left rail on desktop. */}
-      <nav aria-label="Reports" className="-mx-4 mb-4 flex items-center gap-1 overflow-x-auto border-b border-border px-4 sm:mx-0 sm:px-0 lg:mx-0 lg:mb-0 lg:flex-col lg:items-stretch lg:gap-0.5 lg:overflow-visible lg:border-b-0 lg:border-r lg:px-0 lg:pr-4">
+      {/* Report switcher: a strip of tabs below 1024px (wrapping rather than
+          cutting a tab off), a persistent left rail from 1024px; on a phone
+          the list page above replaces it. */}
+      {isPhone ? (
+        <button type="button" onClick={() => setPhoneOpen(false)}
+          className="-ml-1 mb-3 flex items-center gap-1 rounded-md px-1 py-1 text-sm text-muted-foreground hover:text-foreground">
+          <ChevronLeft className="h-4 w-4" /> {t("nav.reports")}
+        </button>
+      ) : (
+      <nav aria-label="Reports" className="mb-4 flex flex-wrap items-center gap-x-1 border-b border-border lg:mb-0 lg:flex-col lg:flex-nowrap lg:items-stretch lg:gap-0.5 lg:border-b-0 lg:border-r lg:pr-4">
         {REPORTS.map(({ id, icon: Icon }) => {
           const active = id === view;
           return (
@@ -1186,6 +1218,7 @@ export default function Reports() {
           );
         })}
       </nav>
+      )}
 
       {/* Selected report */}
       <div className="min-w-0 space-y-4">
@@ -1201,11 +1234,10 @@ export default function Reports() {
             value={filters} onChange={setFilters} />
         </div>
 
-        {/* Period chips (set varies per report). The -mx-4 lets the row bleed to
-            the screen edge on mobile; reset it from sm up so it never overflows
-            the content column (was causing a horizontal scrollbar on desktop). */}
+        {/* Period chips (set varies per report). They wrap onto a second line in
+            a narrow window rather than scrolling sideways out of view. */}
         {PERIOD_OPTIONS[view].length > 0 && (
-        <div className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0">
+        <div className="flex flex-wrap items-center gap-2">
           {PERIOD_OPTIONS[view].map(p => (
             <button key={p}
               onClick={() => (p === "custom" ? setPeriod("custom") : handlePeriodChange(p as Exclude<Period, "custom">))}

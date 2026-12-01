@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import NavShell from "@/components/NavShell";
 
@@ -21,7 +21,6 @@ function renderAt(path: string) {
 describe("NavShell", () => {
   it("renders the four primary tabs (Transactions/Reports/Accounts/Settings) and the active page", () => {
     renderAt("/transactions");
-    // Labels appear in both the desktop top bar and the mobile bottom bar.
     expect(screen.getAllByText("Transactions").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Reports").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Accounts").length).toBeGreaterThan(0);
@@ -36,6 +35,16 @@ describe("NavShell", () => {
     const banner = screen.getByRole("banner");
     expect(banner).toBeInTheDocument();
     expect(banner).toHaveTextContent("Transactions");
+  });
+
+  it("keeps an accessible name and tooltip on each tab for the icons-only bar of a narrow window", () => {
+    renderAt("/transactions");
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    for (const name of ["Transactions", "Reports", "Accounts", "Settings"]) {
+      const link = within(nav).getByRole("link", { name });
+      expect(link).toHaveAttribute("title", name);
+    }
+    expect(screen.getByRole("radio", { name: "Dark" })).toHaveAttribute("title", "Dark");
   });
 
   it("marks the current route's tab as active (aria-current)", () => {

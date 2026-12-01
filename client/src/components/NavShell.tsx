@@ -14,8 +14,8 @@ const ITEMS: { to: string; labelKey: string; icon: LucideIcon }[] = [
   { to: "/settings/household", labelKey: "nav.settings", icon: Settings },
 ];
 
-// App shell: a horizontal top bar on desktop (≥md) and a bottom tab bar on
-// mobile. Active tab is tinted with the brand coral (text-primary); inactive
+// App shell: a horizontal top bar at every window width (icons only below
+// 768px). Active tab is tinted with the brand coral (text-primary); inactive
 // tabs recede.
 // Per-route document title (browser tab / PWA), so open tabs and history are
 // distinguishable instead of every screen reading "Balance".
@@ -37,60 +37,45 @@ export default function NavShell() {
 
   return (
     <div className="min-h-screen">
-      {/* Desktop top navigation bar. The bar spans full width (border) but its
-          contents are constrained to the page column, with the tabs left-aligned
-          directly above the content column and actions pushed right. */}
-      <header className="sticky top-0 z-30 hidden h-14 items-center border-b border-border bg-background md:flex">
-        <div className="mx-auto flex w-full max-w-6xl items-center px-4 sm:px-6">
-          {/* Brand wordmark -- anchors the desktop bar (mobile uses the bottom tabs). */}
-          <span className="mr-8 select-none text-lg font-bold tracking-tight text-primary">Balance</span>
-          <nav aria-label="Primary" className="flex items-center gap-1 text-base">
+      {/* Top navigation bar, at every window width. The bar spans full width
+          (border) but its contents are constrained to the page column, with the
+          tabs left-aligned directly above the content column and actions pushed
+          right. Below md (768px) the tabs are icons only, each keeping its name
+          as an accessible label and tooltip; below lg the theme control does
+          the same. */}
+      <header className="sticky top-0 z-30 flex h-14 items-center border-b border-border bg-background">
+        <div className="mx-auto flex w-full min-w-0 max-w-6xl items-center gap-2 px-4 sm:px-6">
+          {/* The wordmark makes room for the tabs in the narrowest windows. */}
+          <span className="mr-2 hidden shrink-0 select-none text-lg font-bold tracking-tight text-primary sm:inline lg:mr-6">Balance</span>
+          <nav aria-label="Primary" className="-ml-2.5 flex min-w-0 items-center gap-0.5 sm:ml-0 text-sm lg:gap-1 lg:text-base">
             {ITEMS.map(({ to, labelKey, icon: Icon }) => (
               <NavLink
                 key={to}
                 to={to}
+                aria-label={t(labelKey)}
+                title={t(labelKey)}
                 className={({ isActive }) =>
-                  "flex items-center gap-2 rounded-lg px-3 py-1.5 transition-colors " +
+                  "flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 transition-colors md:px-2 lg:gap-2 lg:px-3 " +
                   (isActive ? "text-primary font-medium" : "text-muted-foreground hover:bg-secondary hover:text-foreground")
                 }
               >
-                <Icon className="h-4 w-4" />
-                {t(labelKey)}
+                <Icon className="h-5 w-5 md:h-4 md:w-4" />
+                <span className="hidden md:inline">{t(labelKey)}</span>
               </NavLink>
             ))}
           </nav>
-          <div className="ml-auto">
-            <ThemeToggle />
+          <div className="ml-auto shrink-0">
+            <ThemeToggle compact />
           </div>
         </div>
       </header>
 
-      {/* Page content. Pad for the top safe area, and (on mobile) the bottom bar. */}
-      <main className="pt-[env(safe-area-inset-top)] pb-[calc(4.25rem+env(safe-area-inset-bottom))] md:pb-0">
+      {/* Page content. Pad for the safe areas. */}
+      <main className="pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
         <Suspense fallback={<div className="p-8 text-sm text-muted-foreground">Loading…</div>}>
           <Outlet />
         </Suspense>
       </main>
-
-      {/* Mobile bottom tab bar */}
-      <nav
-        aria-label="Primary"
-        className="fixed inset-x-0 bottom-0 z-40 flex border-t border-border bg-background pb-[env(safe-area-inset-bottom)] md:hidden"
-      >
-        {ITEMS.map(({ to, labelKey, icon: Icon }) => (
-          <NavLink
-            key={to}
-            to={to}
-            className={({ isActive }) =>
-              "flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] transition-colors " +
-              (isActive ? "text-primary" : "text-muted-foreground")
-            }
-          >
-            <Icon className="h-5 w-5" />
-            {t(labelKey)}
-          </NavLink>
-        ))}
-      </nav>
     </div>
   );
 }

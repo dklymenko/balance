@@ -8,13 +8,13 @@ export interface FabAction {
 
 // Floating action button → speed dial. A coral circle with a white "+" that
 // expands into labelled pills; the icon morphs to an "×" while open. Sits above
-// the mobile tab bar (safe-area aware). Mobile-first: hidden on ≥md where the
+// the bottom edge (safe-area aware). Phone layout only: hidden on ≥md where the
 // page header carries the toolbar.
 export default function Fab({ actions, label = "Add" }: { actions: FabAction[]; label?: string }) {
   const [open, setOpen] = useState(false);
 
   return (
-    <div className="fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-50 flex flex-col items-end gap-2 md:hidden">
+    <div className="fixed right-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-50 flex flex-col items-end gap-2 md:hidden">
       {open &&
         actions.map((a) => (
           <button
