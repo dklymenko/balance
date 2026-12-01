@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allTargetsCovered, parseScrapeWindow } from "../scrapeWindow";
+import { allTargetsCovered, couldMatchWholeFoods, effectiveOldestIso, pagingDone, parseScrapeWindow } from "../scrapeWindow";
 
 describe("parseScrapeWindow", () => {
   it("accepts an ordered inclusive window of real calendar dates", () => {
@@ -51,5 +51,51 @@ describe("allTargetsCovered", () => {
     expect(allTargetsCovered([wf, wf], [order({ whole_foods: true })])).toBe(false);
     expect(allTargetsCovered([wf], [order({ whole_foods: true, order_date: "2026-11-25" })])).toBe(false);
     expect(allTargetsCovered([wf], [order({ whole_foods: true, amount_usd: 0, needs_total: true })])).toBe(false);
+  });
+});
+
+describe("targeted scraping", () => {
+  const wf = (date: string, amount_usd: number) => ({ date, amount_usd, whole_foods: true });
+  const amz = (date: string, amount_usd: number) => ({ date, amount_usd, whole_foods: false });
+  const order = (order_date: string, amount_usd: number, extra: Record<string, unknown> = {}) =>
+    ({ amazon_order_id: `o-${order_date}-${amount_usd}`, order_date, amount_usd, items: [], whole_foods: true, ...extra });
+
+  it("reaches back only as far as the oldest charge's own matching window", () => {
+    const base = { oldestIso: "2026-08-31", newestIso: "2026-11-29" };
+    expect(effectiveOldestIso({ ...base, targets: [wf("2026-11-29", 96.59), wf("2026-11-20", 12)] })).toBe("2026-11-17");
+    expect(effectiveOldestIso({ ...base, targets: [wf("2026-11-29", 96.59), amz("2026-11-25", 30)] })).toBe("2026-09-26");
+    // Never wider than the window the app asked for, and unchanged without targets.
+    expect(effectiveOldestIso({ oldestIso: "2026-11-28", newestIso: "2026-11-29", targets: [wf("2026-11-29", 1)] })).toBe("2026-11-28");
+    expect(effectiveOldestIso(base)).toBe("2026-08-31");
+  });
+
+  it("stops paging once an unmatched charge is out of reach of older pages", () => {
+    // An in-store purchase with no Amazon order: keep paging only while orders
+    // within 3 days of it can still appear.
+    const targets = [wf("2026-11-29", 96.59), wf("2026-11-27", 41.1)];
+    const orders = [order("2026-11-29", 96.59)];
+    expect(pagingDone(targets, orders, "2026-11-25")).toBe(false);
+    expect(pagingDone(targets, orders, "2026-11-24")).toBe(false); // orders of the 24th may continue on the next page
+    expect(pagingDone(targets, orders, "2026-11-23")).toBe(true);
+    // Every charge matched: done at once.
+    expect(pagingDone([targets[0]], orders, "2026-11-29")).toBe(true);
+  });
+
+  it("keeps paging for a second identical charge until its own order is found", () => {
+    const targets = [wf("2026-11-29", 20), wf("2026-11-29", 20)];
+    expect(pagingDone(targets, [order("2026-11-29", 20)], "2026-11-29")).toBe(false);
+    expect(pagingDone(targets, [order("2026-11-29", 20), order("2026-11-28", 20, { amazon_order_id: "b" })], "2026-11-28")).toBe(true);
+  });
+
+  it("opens only Whole Foods orders that could match a charge", () => {
+    const targets = [wf("2026-11-29", 96.59), amz("2026-11-10", 54)];
+    expect(couldMatchWholeFoods(order("2026-11-29", 96.59), targets)).toBe(true);
+    expect(couldMatchWholeFoods(order("2026-11-27", 96.59), targets)).toBe(true);
+    expect(couldMatchWholeFoods(order("2026-11-29", 12.4), targets)).toBe(false); // other amount
+    expect(couldMatchWholeFoods(order("2026-11-20", 96.59), targets)).toBe(false); // too far from the charge
+    expect(couldMatchWholeFoods(order("2026-11-10", 54), targets)).toBe(false); // only Whole Foods charges count
+    // No total on the card yet: worth reading its invoice only near a charge.
+    expect(couldMatchWholeFoods(order("2026-11-28", 0, { needs_total: true }), targets)).toBe(true);
+    expect(couldMatchWholeFoods(order("2026-11-01", 0, { needs_total: true }), targets)).toBe(false);
   });
 });

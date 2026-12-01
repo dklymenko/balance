@@ -43,18 +43,57 @@ const cents = (usd: number) => Math.round(usd * 100);
 const dayDiff = (a: string, b: string) =>
   Math.abs(Date.parse(a + "T00:00:00Z") - Date.parse(b + "T00:00:00Z")) / 86_400_000;
 
-// True when every target has its own scraped order of the same amount within
-// the matching window, so later (older) pages cannot add a match.
-export function allTargetsCovered(targets: readonly ScrapeTarget[], orders: readonly AmazonOrder[]): boolean {
+// The targets still without their own scraped order of the same amount within
+// the matching window (each order serves one target).
+function uncoveredTargets(targets: readonly ScrapeTarget[], orders: readonly AmazonOrder[]): ScrapeTarget[] {
   const used = new Set<number>();
+  const missing: ScrapeTarget[] = [];
   const sorted = [...targets].sort((a, b) => a.date.localeCompare(b.date) || a.amount_usd - b.amount_usd);
   for (const t of sorted) {
     const days = t.whole_foods ? WHOLE_FOODS_MATCH_DAYS : AMAZON_MATCH_DAYS;
     const hit = orders.findIndex((o, i) =>
       !used.has(i) && !o.needs_total && !!o.whole_foods === t.whole_foods &&
       cents(o.amount_usd) === cents(t.amount_usd) && dayDiff(o.order_date, t.date) <= days);
-    if (hit < 0) return false;
-    used.add(hit);
+    if (hit < 0) missing.push(t);
+    else used.add(hit);
   }
-  return true;
+  return missing;
+}
+
+// True when every target has its own scraped order of the same amount within
+// the matching window, so later (older) pages cannot add a match.
+export function allTargetsCovered(targets: readonly ScrapeTarget[], orders: readonly AmazonOrder[]): boolean {
+  return uncoveredTargets(targets, orders).length === 0;
+}
+
+const matchDays = (t: ScrapeTarget) => (t.whole_foods ? WHOLE_FOODS_MATCH_DAYS : AMAZON_MATCH_DAYS);
+const shiftIso = (iso: string, days: number) =>
+  new Date(Date.parse(iso + "T00:00:00Z") + days * 86_400_000).toISOString().slice(0, 10);
+
+// With targets, nothing older than the oldest charge's own matching window can
+// match: 3 days back for a Whole Foods charge, 60 for an Amazon one. The
+// window the app sends is wider (90 days before the oldest charge), so tighten
+// it here.
+export function effectiveOldestIso(w: ScrapeWindow): string {
+  if (!w.targets?.length) return w.oldestIso;
+  const reach = w.targets.map(t => shiftIso(t.date, -matchDays(t))).sort()[0];
+  return reach > w.oldestIso ? reach : w.oldestIso;
+}
+
+// Pages are newest-first. Paging is done once every charge either has its
+// order or lies so far after `oldestSeen` that older pages can't hold one
+// (e.g. an in-store Whole Foods purchase that never shows up on Amazon).
+export function pagingDone(
+  targets: readonly ScrapeTarget[], orders: readonly AmazonOrder[], oldestSeen: string,
+): boolean {
+  return uncoveredTargets(targets, orders).every(t => shiftIso(t.date, -matchDays(t)) > oldestSeen);
+}
+
+// A Whole Foods order is worth opening (its invoice for the total, its details
+// page for the items) only when a Whole Foods charge is near its date and,
+// once the total is known, of the same amount.
+export function couldMatchWholeFoods(order: AmazonOrder, targets: readonly ScrapeTarget[]): boolean {
+  return targets.some(t =>
+    t.whole_foods && dayDiff(order.order_date, t.date) <= WHOLE_FOODS_MATCH_DAYS &&
+    (order.needs_total || cents(order.amount_usd) === cents(t.amount_usd)));
 }
