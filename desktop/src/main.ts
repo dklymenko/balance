@@ -36,7 +36,7 @@ import {
 } from "./navigation";
 import { secureStorageCodec, unwrapSecret, wrapSecret } from "./secureStorage";
 import { mainWindowSize, shouldRestoreMainWindow } from "./windowLifecycle";
-import { protocolClientArgs, shouldReuseSyncToken } from "./cloudAuth";
+import { parseTokenResponse, protocolClientArgs, shouldReuseSyncToken, syncTokenRefreshDue } from "./cloudAuth";
 import { parseSampleDataFlag, requestSampleData } from "./sampleDataFlag";
 
 // One app, two modes (userData/config.json decides). Both boot the embedded
@@ -776,20 +776,55 @@ async function exchangeCloudAuthCode(code: string, verifier: string): Promise<st
     signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) throw new Error(`Sign-in exchange failed (${res.status})`);
+  return readTokenResponse(res);
+}
+
+async function readTokenResponse(res: Response): Promise<string> {
   const contentLength = Number(res.headers.get("content-length"));
   if (Number.isFinite(contentLength) && contentLength > 1_000_000) {
     throw new Error("Sign-in exchange response was too large");
   }
   const raw = await res.text();
   if (raw.length > 1_000_000) throw new Error("Sign-in exchange response was too large");
-  let payload: unknown;
-  try { payload = JSON.parse(raw); }
-  catch { throw new Error("Sign-in exchange returned an invalid response"); }
-  const token = (payload as { token?: unknown } | null)?.token;
-  if (typeof token !== "string" || token.length === 0 || token.length > 65_536) {
-    throw new Error("Sign-in exchange returned no valid token");
+  return parseTokenResponse(raw);
+}
+
+function storeSyncToken(token: string): void {
+  const wrapped = wrapSyncToken(token);
+  writeConfig(configPath(), { ...(config as AppConfig), syncToken: wrapped ?? undefined });
+  config = readConfig(configPath());
+}
+
+// Re-mint the 7-day session before it lapses. Runs at boot, hourly, and on
+// wake; a no-op until the stored token is a day old. A 401 is left alone: the
+// next sync surfaces auth_required and the normal Sign In flow takes over.
+let syncTokenRefreshInFlight = false;
+async function refreshSyncTokenIfDue(): Promise<void> {
+  if (syncTokenRefreshInFlight || config?.mode !== "cloud" || !localServer) return;
+  const endpoint = saasUrl();
+  const current = unwrappedSyncToken();
+  if (!endpoint || !current || !syncTokenRefreshDue(current, Date.now())) return;
+  syncTokenRefreshInFlight = true;
+  try {
+    const res = await fetch(new URL("/auth/refresh", endpoint).toString(), {
+      method: "POST",
+      headers: { Authorization: `Bearer ${current}` },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) {
+      if (res.status !== 401) console.warn(`[shell] cloud session refresh failed (${res.status})`);
+      return;
+    }
+    const token = await readTokenResponse(res);
+    // A Sign In may have replaced the token while the request was in flight.
+    if (unwrappedSyncToken() !== current || config?.mode !== "cloud") return;
+    storeSyncToken(token);
+    await localServer?.request("set-token", { token });
+  } catch (err) {
+    console.warn("[shell] cloud session refresh failed:", err instanceof Error ? err.message : String(err));
+  } finally {
+    syncTokenRefreshInFlight = false;
   }
-  return token;
 }
 
 async function finishCloudSignIn(raw: string): Promise<boolean> {
@@ -843,9 +878,7 @@ async function ensureSignedIn(forceFresh = false): Promise<string> {
   const existing = unwrappedSyncToken();
   if (shouldReuseSyncToken(existing, !!localServer, forceFresh)) return existing;
   const token = await signInToCloud();
-  const wrapped = wrapSyncToken(token);
-  writeConfig(configPath(), { ...(config as AppConfig), syncToken: wrapped ?? undefined });
-  config = readConfig(configPath());
+  storeSyncToken(token);
   await localServer?.request("set-token", { token });
   return token;
 }
@@ -1323,6 +1356,10 @@ async function boot(): Promise<void> {
   await loadSampleDataFromFlag();
 
   createMainWindow();
+
+  void refreshSyncTokenIfDue();
+  setInterval(() => { void refreshSyncTokenIfDue(); }, 60 * 60_000).unref?.();
+  powerMonitor.on("resume", () => { void refreshSyncTokenIfDue(); });
 
   // A first run chose Cloud, or a previous connection was interrupted before
   // its database commit: resume the explicit enrollment transition.
