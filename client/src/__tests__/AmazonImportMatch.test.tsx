@@ -198,6 +198,19 @@ describe("AmazonImportBanner", () => {
     });
   });
 
+  it("won't save a matched charge that has no category; the person picks one or unticks it", async () => {
+    // The matched charge has no category of its own and no confident suggestion.
+    candidatesBody = { account_id: 3, candidates: [{ ...CANDIDATES[0], category_id: null }, CANDIDATES[1]] };
+    setBridge();
+    renderBanner();
+    await userEvent.click(await screen.findByRole("button", { name: "Match now" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Echo Dot (+1 more)");
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Update 1 charge" })).toBeDisabled());
+    expect(within(dialog).getByText(/Choose a category for the selected Amazon charge before saving/)).toBeInTheDocument();
+    expect(calls.filter(c => c.method === "PATCH")).toHaveLength(0);
+  });
+
   async function openReview() {
     setBridge();
     const onUpdated = renderBanner();
