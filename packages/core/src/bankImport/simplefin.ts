@@ -6,11 +6,13 @@
 
 import { MAX_CENTS } from "../finance.js";
 import { SimpleFinError } from "./errors.js";
-import { isValidTimeZone, unixToDate } from "./dates.js";
+import { bankDate, isValidTimeZone } from "./dates.js";
 import type { FeedAccount, FeedResult, FeedSkip, FeedTransaction } from "./types.js";
 
 export interface NormalizeOptions {
   // IANA zone used to turn Unix timestamps into calendar dates. Default "UTC".
+  // A timestamp at exactly midnight UTC is a date-only value and keeps its
+  // UTC date whatever the zone (see bankDate).
   timeZone?: string;
 }
 
@@ -147,7 +149,7 @@ export function normalizeSimpleFin(input: unknown, opts: NormalizeOptions = {}):
       return;
     }
     const balanceUnix = unixOf(rawAccount["balance-date"]);
-    const balanceDate = balanceUnix === null ? null : unixToDate(balanceUnix, timeZone);
+    const balanceDate = balanceUnix === null ? null : bankDate(balanceUnix, timeZone);
     if (!balanceDate) {
       skipped.push({ providerAccountId, reason: "Account skipped: balance-date is missing or invalid" });
       return;
@@ -207,8 +209,8 @@ export function normalizeSimpleFin(input: unknown, opts: NormalizeOptions = {}):
       }
       const postedUnix = unixOf(rawTx.posted);
       const transactedUnix = unixOf(rawTx.transacted_at);
-      const postedDate = postedUnix ? unixToDate(postedUnix, timeZone) : null;
-      const transactedDate = transactedUnix ? unixToDate(transactedUnix, timeZone) : null;
+      const postedDate = postedUnix ? bankDate(postedUnix, timeZone) : null;
+      const transactedDate = transactedUnix ? bankDate(transactedUnix, timeZone) : null;
       if (postedUnix && !postedDate) {
         skipRow(`${label}: posted date is invalid`);
         return;

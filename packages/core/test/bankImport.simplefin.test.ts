@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { MAX_CENTS, SimpleFinError, cleanText, normalizeSimpleFin, parseDecimalCents } from "../src/index.js";
+import { MAX_CENTS, SimpleFinError, bankDate, cleanText, normalizeSimpleFin, parseDecimalCents } from "../src/index.js";
 
 const fixture = (name: string): unknown =>
   JSON.parse(readFileSync(new URL(`./fixtures/simplefin/${name}`, import.meta.url), "utf8"));
@@ -190,5 +190,50 @@ describe("normalizeSimpleFin", () => {
         expect((e as SimpleFinError).kind).toBe("bad_response");
       }
     }
+  });
+});
+
+describe("bankDate", () => {
+  const unix = (iso: string) => Date.parse(iso) / 1000;
+
+  it("takes a timestamp at exactly midnight UTC as a date-only value, whatever the zone", () => {
+    const dec1 = unix("2026-12-01T00:00:00Z"); // 16:00 on Nov 30 in Los Angeles
+    expect(bankDate(dec1, "America/Los_Angeles")).toBe("2026-12-01");
+    expect(bankDate(dec1, "Asia/Tokyo")).toBe("2026-12-01");
+    expect(bankDate(dec1, "UTC")).toBe("2026-12-01");
+    // Summer (daylight saving time) too.
+    const jul15 = unix("2026-07-15T00:00:00Z");
+    expect(bankDate(jul15, "America/Los_Angeles")).toBe("2026-07-15");
+    expect(bankDate(jul15, "Asia/Tokyo")).toBe("2026-07-15");
+  });
+
+  it("converts any other instant in the zone", () => {
+    expect(bankDate(unix("2026-12-01T06:30:00Z"), "America/Los_Angeles")).toBe("2026-11-30");
+    expect(bankDate(unix("2026-12-01T06:30:00Z"), "Asia/Tokyo")).toBe("2026-12-01");
+    expect(bankDate(unix("2026-11-30T20:00:00Z"), "Asia/Tokyo")).toBe("2026-12-01");
+    expect(bankDate(unix("2026-12-01T00:00:01Z"), "America/Los_Angeles")).toBe("2026-11-30");
+    expect(bankDate(unix("2026-07-15T06:30:00Z"), "America/Los_Angeles")).toBe("2026-07-14"); // PDT
+  });
+
+  it("rejects what unixToDate rejects", () => {
+    for (const bad of [0, -86400, Number.NaN, 253_402_387_200]) expect(bankDate(bad, "UTC")).toBeNull();
+  });
+
+  it("is what normalizeSimpleFin dates transactions and balances with", () => {
+    const dec1 = unix("2026-12-01T00:00:00Z");
+    const r = normalizeSimpleFin({ errors: [], accounts: [{
+      id: "A", name: "A", currency: "USD", balance: "0", "balance-date": dec1,
+      transactions: [
+        { id: "DEBIT", posted: dec1, amount: "-42.00", description: "DIRECT DEBIT" },
+        { id: "CARD", posted: dec1, transacted_at: unix("2026-11-30T05:00:00Z"), amount: "-5.00", description: "CARD" },
+        { id: "BOTH", posted: unix("2026-12-02T00:00:00Z"), transacted_at: dec1, amount: "-1.00", description: "X" },
+      ],
+    }] }, { timeZone: "America/Los_Angeles" });
+    expect(r.accounts[0].balanceDate).toBe("2026-12-01");
+    expect(r.transactions.map((t) => [t.providerTxId, t.date, t.postedDate])).toEqual([
+      ["DEBIT", "2026-12-01", "2026-12-01"],
+      ["CARD", "2026-11-29", "2026-12-01"], // 21:00 on Nov 29 in Los Angeles
+      ["BOTH", "2026-12-01", "2026-12-02"],
+    ]);
   });
 });

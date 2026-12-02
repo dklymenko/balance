@@ -42,7 +42,7 @@ describe("planAccountImport", () => {
         uuid: uuidOf("T1"), externalId: "simplefin:ACT-chk-0001:T1",
         tx: feed("T1", "2026-11-20", -3329), possibleDuplicateOf: null,
       }],
-      settle: [], removePending: [], unchanged: 0,
+      settle: [], redate: [], removePending: [], unchanged: 0,
     });
   });
 
@@ -84,13 +84,13 @@ describe("planAccountImport", () => {
         imported("HOLD-B", "2026-11-20", -10000, { pending: true }),
       ],
     );
-    expect(second).toEqual({ inserts: [], settle: [], removePending: [uuidOf("HOLD-B")], unchanged: 1 });
+    expect(second).toEqual({ inserts: [], settle: [], redate: [], removePending: [uuidOf("HOLD-B")], unchanged: 1 });
   });
 
   it("settles a pending row in place when the same bank id posts", () => {
     const posted = feed("T1", "2026-11-20", -5250);
     const p = plan([posted], [imported("T1", "2026-11-20", -5000, { pending: true })]);
-    expect(p).toEqual({ inserts: [], settle: [{ uuid: uuidOf("T1"), tx: posted }], removePending: [], unchanged: 0 });
+    expect(p).toEqual({ inserts: [], settle: [{ uuid: uuidOf("T1"), tx: posted }], redate: [], removePending: [], unchanged: 0 });
   });
 
   it("leaves already-known rows alone", () => {
@@ -98,7 +98,7 @@ describe("planAccountImport", () => {
       [feed("T1", "2026-11-20", -100), feed("T2", "2026-11-21", -200, { pending: true }), feed("T3", "2026-11-19", -300, { pending: true })],
       [imported("T1", "2026-11-20", -100), imported("T2", "2026-11-21", -200, { pending: true }), imported("T3", "2026-11-19", -300)],
     );
-    expect(p).toEqual({ inserts: [], settle: [], removePending: [], unchanged: 3 });
+    expect(p).toEqual({ inserts: [], settle: [], redate: [], removePending: [], unchanged: 3 });
   });
 
   it("a failed fetch changes nothing", () => {
@@ -107,7 +107,7 @@ describe("planAccountImport", () => {
       [imported("T1", "2026-11-20", -5000, { pending: true }), imported("GONE", "2026-11-19", -100, { pending: true })],
       false,
     );
-    expect(p).toEqual({ inserts: [], settle: [], removePending: [], unchanged: 0 });
+    expect(p).toEqual({ inserts: [], settle: [], redate: [], removePending: [], unchanged: 0 });
   });
 
   it("an empty successful pull removes every imported pending row", () => {
@@ -233,6 +233,70 @@ describe("planAccountImport", () => {
     expect(forward.inserts.map((i) => i.tx.providerTxId)).toEqual(["Z", "A", "B"]);
     expect(forward.settle.map((s) => s.tx.providerTxId)).toEqual(["S1", "S2"]);
     expect(forward.removePending).toEqual([uuidOf("R1"), uuidOf("R2")]);
+  });
+
+  describe("redate", () => {
+    it("redates an imported posted row the feed now reports under another date", () => {
+      // Stored a day early from a midnight-UTC date read in a western zone.
+      const corrected = feed("T1", "2026-12-01", -4200);
+      const p = plan([corrected], [imported("T1", "2026-11-30", -4200)]);
+      expect(p).toEqual({ inserts: [], settle: [], redate: [{ uuid: uuidOf("T1"), tx: corrected }], removePending: [], unchanged: 0 });
+    });
+
+    it("leaves an imported posted row with the same date unchanged", () => {
+      const p = plan([feed("T1", "2026-12-01", -4200)], [imported("T1", "2026-12-01", -4200)]);
+      expect(p).toEqual({ inserts: [], settle: [], redate: [], removePending: [], unchanged: 1 });
+    });
+
+    it("never redates a manual row, even one carrying the bank row's uuid", () => {
+      const lookalike: ExistingRow = { ...manual(uuidOf("T1"), "2026-11-30", -4200), externalId: externalIdFor("simplefin", ACCOUNT, "T1") };
+      const p = plan([feed("T1", "2026-12-01", -4200)], [lookalike, manual("m-1", "2026-11-30", -4200)]);
+      expect(p.redate).toEqual([]);
+      expect(p.settle).toEqual([]);
+      expect(p.unchanged).toBe(1);
+    });
+
+    it("a pending row that posts under another date is settled, not redated", () => {
+      const posted = feed("T1", "2026-12-01", -4200);
+      const p = plan([posted], [imported("T1", "2026-11-30", -4200, { pending: true })]);
+      expect(p.settle).toEqual([{ uuid: uuidOf("T1"), tx: posted }]);
+      expect(p.redate).toEqual([]);
+    });
+
+    it("leaves pending rows to settle: still pending in the feed, or posted in the ledger but pending in the feed", () => {
+      const p = plan(
+        [feed("P1", "2026-12-01", -100, { pending: true }), feed("P2", "2026-12-01", -200, { pending: true })],
+        [imported("P1", "2026-11-30", -100, { pending: true }), imported("P2", "2026-11-30", -200)],
+      );
+      expect(p).toEqual({ inserts: [], settle: [], redate: [], removePending: [], unchanged: 2 });
+    });
+
+    it("compares possible duplicates at the corrected date", () => {
+      // Stored Nov 26, really Nov 29: a re-issued id on Dec 2 is within 3 days
+      // of the corrected date only.
+      const p = plan(
+        [feed("OLD", "2026-11-29", -2500), feed("NEW", "2026-12-02", -2500)],
+        [imported("OLD", "2026-11-26", -2500)],
+      );
+      expect(p.redate.map((r) => r.uuid)).toEqual([uuidOf("OLD")]);
+      expect(p.inserts).toEqual([expect.objectContaining({ uuid: uuidOf("NEW"), possibleDuplicateOf: uuidOf("OLD") })]);
+      // Without the correction it would be 6 days away: no flag.
+      const stale = plan([feed("NEW", "2026-12-02", -2500)], [imported("OLD", "2026-11-26", -2500)]);
+      expect(stale.inserts[0].possibleDuplicateOf).toBeNull();
+    });
+
+    it("orders redates by date then bank id regardless of input order", () => {
+      const rows = [feed("B", "2026-12-02", -1), feed("A", "2026-12-02", -2), feed("C", "2026-12-01", -3)];
+      const existing = [imported("A", "2026-12-01", -2), imported("B", "2026-12-01", -1), imported("C", "2026-11-30", -3)];
+      const forward = plan(rows, existing);
+      expect(plan([...rows].reverse(), [...existing].reverse())).toEqual(forward);
+      expect(forward.redate.map((r) => r.tx.providerTxId)).toEqual(["C", "A", "B"]);
+    });
+
+    it("a failed fetch redates nothing", () => {
+      const p = plan([feed("T1", "2026-12-01", -4200)], [imported("T1", "2026-11-30", -4200)], false);
+      expect(p.redate).toEqual([]);
+    });
   });
 
   it("refuses rows from more than one account", () => {

@@ -61,6 +61,20 @@ export function unixToDate(seconds: number, timeZone: string): string | null {
   return `${pad(w.year, 4)}-${pad(w.month)}-${pad(w.day)}`;
 }
 
+const SECONDS_PER_DAY = 86_400;
+
+// Unix seconds from a bank feed → YYYY-MM-DD. Banks commonly send a date-only
+// value ("posted Dec 1") as midnight UTC; read in a zone west of UTC that
+// instant is the evening before, so the row would land a day early. A
+// timestamp that is exactly midnight UTC is therefore taken as a date-only
+// value and keeps its UTC calendar date; any other instant is a real time and
+// is converted in `timeZone` (a 23:30 charge in New York stays on its day).
+// Null for the same inputs unixToDate rejects.
+export function bankDate(seconds: number, timeZone: string): string | null {
+  if (Number.isInteger(seconds) && seconds % SECONDS_PER_DAY === 0) return unixToDate(seconds, "UTC");
+  return unixToDate(seconds, timeZone);
+}
+
 export function isIsoDate(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const [y, m, d] = value.split("-").map(Number);
