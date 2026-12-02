@@ -498,6 +498,11 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
   }
 
   const selectedWf = wfMatches.filter(m => selected.has(wfKey(m.transaction.id)));
+  // A confirmed match leaves Needs review, so it must carry a category;
+  // otherwise it would be saved uncategorized and drop out of the queue.
+  const candidateCategory = new Map(candidates.map(c => [String(c.id), c.category_id]));
+  const amazonMissing = (results ?? []).filter(r =>
+    selected.has(r.id) && r.summary && (chosen[r.id] ?? candidateCategory.get(r.id) ?? null) === null).length;
   const wfBlocked = selectedWf.some(m => {
     const p = wfProposals[m.transaction.id];
     return !p || p.parts.length === 0 || p.parts.some(part => part.categoryId === null);
@@ -663,13 +668,18 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
             ))}
           </AmazonMatchList>
         )}
+        {amazonMissing > 0 && (
+          <p className="text-sm text-amber-700 dark:text-amber-300">
+            Choose a category for {amazonMissing === 1 ? "the selected Amazon charge" : `all ${amazonMissing} selected Amazon charges`} before saving, or untick {amazonMissing === 1 ? "it" : "them"}.
+          </p>
+        )}
         {wfBlocked && (
           <p className="text-sm text-amber-700 dark:text-amber-300">Choose a category for every Whole Foods item before saving.</p>
         )}
         <DialogFooter className="sm:justify-between">
           <Button variant="outline" onClick={close} disabled={saving}>Close</Button>
           {results && matchedCount > 0 && (
-            <Button onClick={() => void confirm()} disabled={saving || selectedCount === 0 || wfBlocked}>
+            <Button onClick={() => void confirm()} disabled={saving || selectedCount === 0 || wfBlocked || amazonMissing > 0}>
               {saving ? "Updating…" : `Update ${plural(selectedCount, "charge")}`}
             </Button>
           )}
