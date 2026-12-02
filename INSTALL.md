@@ -149,6 +149,14 @@ split. Rerun `npm ci` if the repair command cannot restore it.
 terminal output and open a security-safe issue that excludes database contents,
 environment files, account names, transaction data, and tokens.
 
+**Amazon or Whole Foods charges don't match:** the match dialog says, for each
+unmatched Whole Foods charge, whether no order was found or the order's details
+couldn't be read. To see exactly what the scraper read, start Balance with
+`BALANCE_DEBUG_SCRAPE=1 npm run start` and run the match again. The terminal
+prints one line per Whole Foods order, and the full read (orders, totals and
+item text) is saved under `~/Library/Application Support/balance-desktop/debug/`.
+The file contains your order details; it stays on your Mac unless you share it.
+
 **A snapshot does not open:** if encryption is on, confirm that `balance.db` and
 `dbkey.json` came from the same profile. Never delete the current profile until a
 restored copy has been verified.
