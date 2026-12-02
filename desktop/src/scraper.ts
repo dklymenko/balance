@@ -41,7 +41,17 @@ const NEXT_PAGE_TIMEOUT_MS = 30 * 1000;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 const DEBUG = () => process.env.BALANCE_DEBUG_SCRAPE === "1";
-const debug = (line: string) => { if (DEBUG()) console.log(`[amazon debug] ${line}`); };
+// With BALANCE_DEBUG_SCRAPE=1 a run records its steps and the text of the
+// pages it read; writeScrapeDebug() saves them to the profile's debug folder.
+const debugLog: string[] = [];
+const debugPages: { label: string; url: string; text: string }[] = [];
+const debug = (line: string) => { if (DEBUG()) debugLog.push(`${new Date().toISOString()} ${line}`); };
+const MAX_CAPTURED_PAGE_CHARS = 60_000;
+async function capturePage(win: BrowserWindow, label: string, text?: string | null): Promise<void> {
+  if (!DEBUG() || win.isDestroyed()) return;
+  const body = text ?? await pageText(win);
+  debugPages.push({ label, url: win.webContents.getURL(), text: (body ?? "").slice(0, MAX_CAPTURED_PAGE_CHARS) });
+}
 
 // How long a page load may take before the scraper stops waiting for the
 // browser's "finished loading" and checks the page's content itself. Amazon
@@ -104,6 +114,8 @@ export async function scrapeAmazon(w: ScrapeWindow, opts: { transactions: boolea
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   const amazonSession = win.webContents.session;
 
+  debugLog.length = 0;
+  debugPages.length = 0;
   try {
     const collected: AmazonOrder[] = [];
     const oldestIso = effectiveOldestIso(w);
@@ -113,6 +125,7 @@ export async function scrapeAmazon(w: ScrapeWindow, opts: { transactions: boolea
       const url = startIndex === 0 ? ORDER_HISTORY_URL : `${ORDER_HISTORY_URL}?startIndex=${startIndex}`;
       await loadPage(win, url, `orders page ${pageNum + 1}`);
       await waitForOrdersPage(win, selectors.ordersContainer);
+      if (pageNum < 3) await capturePage(win, `orders page ${pageNum + 1}`);
 
       const orders: AmazonOrder[] = await win.webContents.executeJavaScript(
         extractionScript(selectors.orderCard),
@@ -179,6 +192,7 @@ function wholeFoodsReader(win: BrowserWindow) {
           await loadPage(win, url, `Whole Foods invoice ${order.amazon_order_id}`);
           const total: unknown = await win.webContents.executeJavaScript(invoiceTotalScript());
           debug(`Whole Foods invoice ${order.amazon_order_id}: total ${typeof total === "number" ? total : "not found"}`);
+          await capturePage(win, `Whole Foods invoice ${order.amazon_order_id}`);
           if (typeof total === "number" && Number.isFinite(total) && total > 0) {
             order.amount_usd = total;
             delete order.needs_total;
@@ -198,6 +212,8 @@ function wholeFoodsReader(win: BrowserWindow) {
           if (!(await waitForDetails(win))) { debug(`Whole Foods details ${order.amazon_order_id}: items never appeared`); continue; }
           const read: { text: string } = await win.webContents.executeJavaScript(wholeFoodsDetailsScript(EXPAND_OPTIONS));
           if (typeof read?.text === "string") order.wholefoods_text = read.text;
+          debug(`Whole Foods details ${order.amazon_order_id}: read ${read?.text?.length ?? 0} chars`);
+          await capturePage(win, `Whole Foods details ${order.amazon_order_id}`);
         } catch {
           // Leave this order without details; the next run tries again.
         }
@@ -258,6 +274,7 @@ function windowPage(win: BrowserWindow): TransactionsPage {
       await loadPage(win, TRANSACTIONS_URL, "Transactions page");
       const text = await waitForReadyText(win, transactionsReadyScript(), DETAILS_READY_TIMEOUT_MS, true);
       debug(`Transactions page: ${text === null ? "no transaction list appeared, skipping the fallback" : `read ${text.length} chars`}`);
+      await capturePage(win, "Transactions page", text);
       return text;
     }),
     next: () => quietly(async () => {
@@ -288,6 +305,7 @@ function windowPage(win: BrowserWindow): TransactionsPage {
       await loadPage(win, url, `order details ${orderId}`);
       const text = await waitForReadyText(win, orderDetailsReadyScript(), DETAILS_READY_TIMEOUT_MS, false);
       debug(`order details ${orderId}: ${text === null ? "never showed its items" : `read ${text.length} chars`}`);
+      await capturePage(win, `order details ${orderId}`, text);
       return text;
     }),
   };
@@ -343,22 +361,24 @@ async function waitForOrdersPage(win: BrowserWindow, containerSelector: string):
   throw new Error("Timed out waiting for the Amazon order list. Sign in within 5 minutes and try again.");
 }
 
-// BALANCE_DEBUG_SCRAPE=1: save what this run read (the window, the charges
-// being matched, and every order with its Whole Foods details text) to a file
-// in the profile, and print a one-line summary per Whole Foods order. Off by
-// default; the file stays on this Mac for the person to inspect or share.
+// BALANCE_DEBUG_SCRAPE=1: save what this run did and read to the profile's
+// debug folder: a .log with each step, and a .json with the window, the
+// charges, every order (with Whole Foods details text), the Transactions-page
+// lines, and the text of each page read. Off by default; the files stay on
+// this Mac for the person to inspect or share. The terminal gets one line.
 function writeScrapeDebug(w: ScrapeWindow, orders: AmazonOrder[], transactions: unknown = null): void {
   try {
     const dir = path.join(app.getPath("userData"), "debug");
     mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `amazon-scrape-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
-    writeFileSync(file, JSON.stringify({ window: w, orders, transactions }, null, 2), { mode: 0o600 });
-    console.log(`[amazon debug] ${orders.length} orders saved to ${file}`);
+    const base = path.join(dir, `amazon-scrape-${new Date().toISOString().replace(/[:.]/g, "-")}`);
     for (const o of orders.filter(x => x.whole_foods)) {
       const details = o.wholefoods_text ? `${o.wholefoods_text.length} chars` : "not read";
-      console.log(`[amazon debug] Whole Foods ${o.amazon_order_id ?? "(no id)"} ${o.order_date} ` +
+      debug(`Whole Foods ${o.amazon_order_id ?? "(no id)"} ${o.order_date} ` +
         `${o.amount_usd.toFixed(2)}${o.needs_total ? " total-unknown" : ""} details=${details}`);
     }
+    writeFileSync(`${base}.log`, debugLog.join("\n") + "\n", { mode: 0o600 });
+    writeFileSync(`${base}.json`, JSON.stringify({ window: w, orders, transactions, pages: debugPages, log: debugLog }, null, 2), { mode: 0o600 });
+    console.log(`[amazon debug] saved ${base}.log and .json`);
   } catch (e) {
     console.log(`[amazon debug] could not save: ${(e as Error).message}`);
   }
