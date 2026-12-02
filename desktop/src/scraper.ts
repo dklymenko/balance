@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { app, BrowserWindow } from "electron";
 import { extractionScript } from "./extract";
 import { loadSelectors } from "./selectors";
@@ -124,6 +126,7 @@ export async function scrapeAmazonOrders(w: ScrapeWindow): Promise<AmazonOrder[]
       }
     }
 
+    if (process.env.BALANCE_DEBUG_SCRAPE === "1") writeScrapeDebug(w, collected);
     return collected;
   } finally {
     try {
@@ -182,4 +185,25 @@ async function waitForOrdersPage(win: BrowserWindow, containerSelector: string):
     await sleep(POLL_INTERVAL_MS);
   }
   throw new Error("Timed out waiting for the Amazon order list. Sign in within 5 minutes and try again.");
+}
+
+// BALANCE_DEBUG_SCRAPE=1: save what this run read (the window, the charges
+// being matched, and every order with its Whole Foods details text) to a file
+// in the profile, and print a one-line summary per Whole Foods order. Off by
+// default; the file stays on this Mac for the person to inspect or share.
+function writeScrapeDebug(w: ScrapeWindow, orders: AmazonOrder[]): void {
+  try {
+    const dir = path.join(app.getPath("userData"), "debug");
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `amazon-scrape-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
+    writeFileSync(file, JSON.stringify({ window: w, orders }, null, 2), { mode: 0o600 });
+    console.log(`[amazon debug] ${orders.length} orders saved to ${file}`);
+    for (const o of orders.filter(x => x.whole_foods)) {
+      const details = o.wholefoods_text ? `${o.wholefoods_text.length} chars` : "not read";
+      console.log(`[amazon debug] Whole Foods ${o.amazon_order_id ?? "(no id)"} ${o.order_date} ` +
+        `${o.amount_usd.toFixed(2)}${o.needs_total ? " total-unknown" : ""} details=${details}`);
+    }
+  } catch (e) {
+    console.log(`[amazon debug] could not save: ${(e as Error).message}`);
+  }
 }
