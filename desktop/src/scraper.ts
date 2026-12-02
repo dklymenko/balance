@@ -40,6 +40,33 @@ const NEXT_PAGE_TIMEOUT_MS = 30 * 1000;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+const DEBUG = () => process.env.BALANCE_DEBUG_SCRAPE === "1";
+const debug = (line: string) => { if (DEBUG()) console.log(`[amazon debug] ${line}`); };
+
+// How long a page load may take before the scraper stops waiting for the
+// browser's "finished loading" and checks the page's content itself. Amazon
+// pages that keep background requests open never finish loading.
+const PAGE_LOAD_TIMEOUT_MS = 20 * 1000;
+
+// Loads a page without letting it hang the scrape. A redirect makes
+// loadURL reject (ERR_ABORTED) although the redirected page goes on to load,
+// so a rejection is logged, not fatal; callers then wait for the content
+// they need, with their own time limits.
+async function loadPage(win: BrowserWindow, url: string, label: string): Promise<void> {
+  if (win.isDestroyed()) return;
+  debug(`open ${label}: ${url}`);
+  let settled = false;
+  await Promise.race([
+    win.loadURL(url).then(
+      () => { settled = true; },
+      (e: Error) => { settled = true; debug(`${label}: load reported ${e.message.split("\n")[0]}`); },
+    ),
+    sleep(PAGE_LOAD_TIMEOUT_MS),
+  ]);
+  if (!settled) debug(`${label}: still loading after ${PAGE_LOAD_TIMEOUT_MS / 1000}s, reading it anyway`);
+  if (!win.isDestroyed()) debug(`${label}: now at ${win.webContents.getURL()} ("${win.webContents.getTitle()}")`);
+}
+
 // The order list only (the bridge's original scrapeAmazon).
 export async function scrapeAmazonOrders(w: ScrapeWindow): Promise<AmazonOrder[]> {
   return (await scrapeAmazon(w, { transactions: false })).orders;
@@ -68,7 +95,9 @@ export async function scrapeAmazon(w: ScrapeWindow, opts: { transactions: boolea
   });
 
   const blockNonAmazon = (event: Electron.Event, url: string) => {
-    if (!isAmazonNavigation(url)) event.preventDefault();
+    if (isAmazonNavigation(url)) return;
+    debug(`blocked navigation outside amazon.com: ${url}`);
+    event.preventDefault();
   };
   win.webContents.on("will-navigate", blockNonAmazon);
   win.webContents.on("will-redirect", blockNonAmazon);
@@ -82,7 +111,7 @@ export async function scrapeAmazon(w: ScrapeWindow, opts: { transactions: boolea
     for (let pageNum = 0; pageNum < MAX_PAGES; pageNum++) {
       const startIndex = pageNum * PAGE_SIZE;
       const url = startIndex === 0 ? ORDER_HISTORY_URL : `${ORDER_HISTORY_URL}?startIndex=${startIndex}`;
-      await win.loadURL(url);
+      await loadPage(win, url, `orders page ${pageNum + 1}`);
       await waitForOrdersPage(win, selectors.ordersContainer);
 
       const orders: AmazonOrder[] = await win.webContents.executeJavaScript(
@@ -147,8 +176,9 @@ function wholeFoodsReader(win: BrowserWindow) {
         const url = order.amazon_order_id ? wholeFoodsInvoiceUrl(order.amazon_order_id) : null;
         if (!url || win.isDestroyed()) continue;
         try {
-          await win.loadURL(url);
+          await loadPage(win, url, `Whole Foods invoice ${order.amazon_order_id}`);
           const total: unknown = await win.webContents.executeJavaScript(invoiceTotalScript());
+          debug(`Whole Foods invoice ${order.amazon_order_id}: total ${typeof total === "number" ? total : "not found"}`);
           if (typeof total === "number" && Number.isFinite(total) && total > 0) {
             order.amount_usd = total;
             delete order.needs_total;
@@ -164,8 +194,8 @@ function wholeFoodsReader(win: BrowserWindow) {
         const url = wholeFoodsDetailsUrl(order.amazon_order_id!);
         if (!url || win.isDestroyed()) continue;
         try {
-          await win.loadURL(url);
-          if (!(await waitForDetails(win))) continue;
+          await loadPage(win, url, `Whole Foods details ${order.amazon_order_id}`);
+          if (!(await waitForDetails(win))) { debug(`Whole Foods details ${order.amazon_order_id}: items never appeared`); continue; }
           const read: { text: string } = await win.webContents.executeJavaScript(wholeFoodsDetailsScript(EXPAND_OPTIONS));
           if (typeof read?.text === "string") order.wholefoods_text = read.text;
         } catch {
@@ -225,8 +255,10 @@ function windowPage(win: BrowserWindow): TransactionsPage {
     open: () => quietly(async () => {
       await pace();
       if (win.isDestroyed()) return null;
-      await win.loadURL(TRANSACTIONS_URL).catch(() => {}); // a redirect aborts the promise, not the page
-      return waitForReadyText(win, transactionsReadyScript(), DETAILS_READY_TIMEOUT_MS, true);
+      await loadPage(win, TRANSACTIONS_URL, "Transactions page");
+      const text = await waitForReadyText(win, transactionsReadyScript(), DETAILS_READY_TIMEOUT_MS, true);
+      debug(`Transactions page: ${text === null ? "no transaction list appeared, skipping the fallback" : `read ${text.length} chars`}`);
+      return text;
     }),
     next: () => quietly(async () => {
       if (win.isDestroyed()) return null;
@@ -253,8 +285,10 @@ function windowPage(win: BrowserWindow): TransactionsPage {
       if (!url) return null;
       await pace();
       if (win.isDestroyed()) return null;
-      await win.loadURL(url).catch(() => {});
-      return waitForReadyText(win, orderDetailsReadyScript(), DETAILS_READY_TIMEOUT_MS, false);
+      await loadPage(win, url, `order details ${orderId}`);
+      const text = await waitForReadyText(win, orderDetailsReadyScript(), DETAILS_READY_TIMEOUT_MS, false);
+      debug(`order details ${orderId}: ${text === null ? "never showed its items" : `read ${text.length} chars`}`);
+      return text;
     }),
   };
 }
