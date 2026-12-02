@@ -1120,7 +1120,7 @@ export default function Transactions() {
       {/* Sticky header + filter bar. It sticks below the top nav bar (h-14).
           The bar spans full width (border) but its content is centered to the page width. */}
       <div className="sticky top-14 z-20 bg-background border-b">
-        <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 pt-3 pb-2 space-y-2">
+        <div className="mx-auto w-full max-w-6xl 2xl:max-w-[96rem] px-4 sm:px-6 pt-3 pb-2 space-y-2">
 
         {/* Optional context line: the selected account's balance */}
         {selectedAccountIds.size === 1 && (() => {
@@ -1259,7 +1259,7 @@ export default function Transactions() {
       </div>
 
       {/* Content. Extra bottom padding on mobile so the FAB never covers the last row. */}
-      <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 pt-4 pb-24 md:pb-4">
+      <div className="mx-auto w-full max-w-6xl 2xl:max-w-[96rem] px-4 sm:px-6 pt-4 pb-24 md:pb-4">
         {/* First-run checklist: only once both initial fetches settled and no
             filters are active (a filtered-to-empty ledger is not a new household). */}
         {accountsLoaded && !loadingTx && cloudStatus && !cloudStatus.connecting && !hasFilters && !search.trim() && (
@@ -1393,7 +1393,7 @@ export default function Transactions() {
                               </TableCell>
                               {!isCompactTable && <>
                                 <TableCell className="text-sm text-muted-foreground">
-                                  <div className="max-w-[10rem] break-words">{pairAccounts}</div>
+                                  <div className="max-w-[10rem] 2xl:max-w-[16rem] break-words">{pairAccounts}</div>
                                 </TableCell>
                                 <TableCell />
                                 <TableCell>
@@ -1515,7 +1515,7 @@ export default function Transactions() {
                             {!isCompactTable && <>
                               <TableCell className="text-sm text-muted-foreground">
                                 {/* A block with a max width: a table cell ignores max-width. */}
-                                <div className="max-w-[10rem] truncate" title={accountLabel(tx) ?? undefined}>{accountLabel(tx)}</div>
+                                <div className="max-w-[10rem] 2xl:max-w-[16rem] truncate" title={accountLabel(tx) ?? undefined}>{accountLabel(tx)}</div>
                               </TableCell>
                               <TableCell className="w-[180px] max-w-[180px]">
                                 <TagPicker
@@ -1673,7 +1673,7 @@ export default function Transactions() {
           </div>
 
           {/* Persistent accounts rail (>= 1280px) */}
-          <aside className="hidden xl:block w-52 shrink-0 rounded-lg border p-3">
+          <aside className="hidden xl:block w-52 2xl:w-60 shrink-0 rounded-lg border p-3">
             <AccountFilter
               accounts={accounts}
               selected={selectedAccountIds}

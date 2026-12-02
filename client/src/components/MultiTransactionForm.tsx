@@ -114,12 +114,14 @@ function trailingEmptyCount(rows: BulkRow[]): number {
 // Compact category combobox. With `type`, only categories valid for that
 // transaction type are offered (income categories only on credits), the same
 // rule as the single-transaction form.
-export function CategoryCell({ categories, value, onChange, type, ariaLabel = "Transaction category" }: {
+export function CategoryCell({ categories, value, onChange, type, ariaLabel = "Transaction category", className }: {
   categories: Category[];
   value: number | null;
   onChange: (id: number | null) => void;
   type?: "debit" | "credit";
   ariaLabel?: string;
+  // Extra classes for the trigger button, e.g. a different width.
+  className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -138,7 +140,7 @@ export function CategoryCell({ categories, value, onChange, type, ariaLabel = "T
     <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setSearch(""); }}>
       <PopoverTrigger asChild>
         <Button type="button" variant="outline" role="combobox" aria-label={ariaLabel}
-          className="h-8 w-56 justify-between font-normal text-sm px-2">
+          className={cn("h-8 w-56 justify-between font-normal text-sm px-2", className)}>
           <span className={cn("truncate", !value && "text-muted-foreground")}>
             {label || "Category…"}
           </span>

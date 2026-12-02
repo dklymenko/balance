@@ -7,6 +7,8 @@ import AmazonMatchList, { type AmazonMatchRow } from "@/components/AmazonMatchLi
 import { categoryMatchesType, type Category } from "@/components/TransactionForm";
 import WholeFoodsSplitRow from "@/components/WholeFoodsSplitRow";
 import { getDesktopBridge, scrapeWindowFor } from "@/lib/desktopBridge";
+import { useCompactLayout } from "@/lib/useMediaQuery";
+import { cn } from "@/lib/utils";
 import { suggestMany } from "@/lib/categorization";
 import {
   forgetOrders, matchWholeFoods, proposeSplit, saveTaxedCategories, splitPatchBody,
@@ -288,6 +290,7 @@ const wfKey = (txId: number) => `wf-${txId}`;
 // pick each one's category, pre-selected from the item summary. Whole Foods
 // orders show as split rows with per-item categories and prefilled parts.
 export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categories = [], onClose }: DialogProps) {
+  const wide = !useCompactLayout();
   const [matching, setMatching] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -538,7 +541,10 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
 
   return (
     <Dialog open onOpenChange={v => !v && !saving && close()}>
-      <DialogContent className="max-w-2xl">
+      {/* From 1024px the review is wide (one line per charge) and as tall as
+          the window allows: a column whose list takes the height left over
+          and scrolls, so the footer stays on screen. */}
+      <DialogContent className="max-w-2xl lg:flex lg:max-h-[96vh] lg:max-w-[min(96vw,1400px)] lg:flex-col">
         <DialogHeader>
           <DialogTitle>Match Amazon charges to your orders</DialogTitle>
         </DialogHeader>
@@ -580,6 +586,7 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
         {results && totalCount > 0 && (
           <AmazonMatchList
             rows={results} selected={selected} onToggle={toggle} canSelect={r => !!r.summary}
+            className="lg:max-h-none"
             categoryPicker={{
               categories,
               value: r => chosen[r.id] ?? null,
@@ -598,7 +605,7 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
               />
             ))}
             {wfUnmatched.map(c => (
-              <div key={`wf-none-${c.id}`} className="flex items-center gap-2 px-3 py-2 text-sm">
+              <div key={`wf-none-${c.id}`} className={cn("flex items-center gap-2 px-3 text-sm", wide ? "min-h-10 py-1.5" : "py-2")}>
                 <input type="checkbox" disabled checked={false} readOnly className="h-4 w-4 shrink-0 rounded border"
                   aria-label={`Include ${c.amount_fx.toFixed(2)} charge from ${c.date}`} />
                 <span className="tabular-nums text-muted-foreground w-14 shrink-0">
