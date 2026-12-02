@@ -78,7 +78,7 @@ export default function CategorizationQuality() {
   const q = quality;
 
   return (
-    <PageContainer className="max-w-3xl py-6 space-y-6">
+    <PageContainer width="max-w-3xl" className="py-6 space-y-6">
       <div className="space-y-1">
         <Link to="/settings/household" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
           <ChevronLeft className="h-4 w-4" /> Settings

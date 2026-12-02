@@ -175,7 +175,7 @@ export default function Accounts() {
 
   if (loading) {
     return (
-      <PageContainer className="max-w-5xl py-6 space-y-6">
+      <PageContainer width="max-w-5xl" className="py-6 space-y-6">
         <Skeleton className="h-8 w-40" />
         <Skeleton className="h-10 w-56" />
         <div className="space-y-4">
@@ -202,7 +202,7 @@ export default function Accounts() {
   }
 
   return (
-    <PageContainer className="max-w-5xl py-6 space-y-6">
+    <PageContainer width="max-w-5xl" className="py-6 space-y-6">
       {actionError && (
         <div className="flex items-start justify-between gap-3 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
           <span>{actionError}</span>

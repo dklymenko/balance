@@ -7,6 +7,8 @@ import AmazonMatchList, { type AmazonMatchRow } from "@/components/AmazonMatchLi
 import { categoryMatchesType, type Category } from "@/components/TransactionForm";
 import WholeFoodsSplitRow from "@/components/WholeFoodsSplitRow";
 import { getDesktopBridge, scrapeWindowFor } from "@/lib/desktopBridge";
+import { useCompactLayout } from "@/lib/useMediaQuery";
+import { cn } from "@/lib/utils";
 import { suggestMany } from "@/lib/categorization";
 import {
   forgetOrders, matchWholeFoods, proposeSplit, saveTaxedCategories, splitPatchBody,
@@ -271,6 +273,22 @@ export default function AmazonImportBanner({ onUpdated, categories = [], matchRe
   );
 }
 
+interface ScrapedWholeFoods { date: string; amount: number; read: boolean; noTotal: boolean }
+
+// Why a Whole Foods charge has no match: no order of its amount within 3 days
+// was found, or one was found but its details page could not be read in full
+// (the server then cannot split it).
+export function wholeFoodsMiss(charge: { date: string; amount_fx: number }, scraped: ScrapedWholeFoods[]): string {
+  const day = (d: string) => Date.parse(d + "T00:00:00Z") / 86_400_000;
+  const near = scraped.filter(o => Math.abs(day(o.date) - day(charge.date)) <= 3);
+  const same = near.filter(o => Math.round(o.amount * 100) === Math.round(charge.amount_fx * 100));
+  if (same.some(o => o.read)) return "order found, but not all its items could be read";
+  if (same.length) return "order found, but its details page didn't load";
+  if (near.some(o => o.noTotal)) return "order nearby, but its total couldn't be read";
+  if (near.length) return `no Whole Foods order of this amount (${near.length} nearby)`;
+  return "no Whole Foods order found";
+}
+
 interface DialogProps {
   candidates: AmazonCandidate[];
   // Whole Foods charges in this run; matched orders become split rows.
@@ -286,6 +304,7 @@ const wfKey = (txId: number) => `wf-${txId}`;
 // pick each one's category, pre-selected from the item summary. Whole Foods
 // orders show as split rows with per-item categories and prefilled parts.
 export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categories = [], onClose }: DialogProps) {
+  const wide = !useCompactLayout();
   const [matching, setMatching] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -303,6 +322,8 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
   const [transactionsCheck, setTransactionsCheck] = useState<TransactionsCheck>("none");
   const proposalSeq = useRef<Record<number, number>>({});
   const started = useRef(false);
+  // The scraped Whole Foods orders, to say why a charge found no match.
+  const [wfScraped, setWfScraped] = useState<ScrapedWholeFoods[]>([]);
 
   const refreshProposal = useCallback(async (m: WholeFoodsMatch, cats: (number | null)[]) => {
     const id = m.transaction.id;
@@ -344,6 +365,8 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
         // Whole Foods orders are store purchases, never an Amazon-account charge.
         const orders = scrapedOrders.filter(o => !o.whole_foods)
           .map(o => ({ amazon_order_id: o.amazon_order_id, order_date: o.order_date, amount_usd: o.amount_usd, items: o.items }));
+        setWfScraped(scrapedOrders.filter(o => o.whole_foods)
+          .map(o => ({ date: o.order_date, amount: o.amount_usd, read: !!o.wholefoods_text, noTotal: !!o.needs_total })));
         const wfOrders = scrapedOrders.flatMap(o =>
           o.whole_foods && o.amazon_order_id && o.wholefoods_text
             ? [{ amazon_order_id: o.amazon_order_id, order_date: o.order_date, amount_usd: o.amount_usd, text: o.wholefoods_text }]
@@ -556,7 +579,10 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
 
   return (
     <Dialog open onOpenChange={v => !v && !saving && close()}>
-      <DialogContent className="max-w-2xl">
+      {/* From 1024px the review is wide (one line per charge) and as tall as
+          the window allows: a column whose list takes the height left over
+          and scrolls, so the footer stays on screen. */}
+      <DialogContent className="max-w-2xl lg:flex lg:max-h-[96vh] lg:max-w-[min(96vw,1400px)] lg:flex-col">
         <DialogHeader>
           <DialogTitle>Match Amazon charges to your orders</DialogTitle>
         </DialogHeader>
@@ -606,6 +632,7 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
             rows={results} selected={selected} onToggle={toggle} canSelect={r => !!r.summary}
             unmatchedText={transactionsCheck === "checked"
               ? "no Amazon order found, and not found on your Transactions page either" : undefined}
+            className="lg:max-h-none"
             categoryPicker={{
               categories,
               value: r => chosen[r.id] ?? null,
@@ -624,14 +651,14 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
               />
             ))}
             {wfUnmatched.map(c => (
-              <div key={`wf-none-${c.id}`} className="flex items-center gap-2 px-3 py-2 text-sm">
+              <div key={`wf-none-${c.id}`} className={cn("flex items-center gap-2 px-3 text-sm", wide ? "min-h-10 py-1.5" : "py-2")}>
                 <input type="checkbox" disabled checked={false} readOnly className="h-4 w-4 shrink-0 rounded border"
                   aria-label={`Include ${c.amount_fx.toFixed(2)} charge from ${c.date}`} />
                 <span className="tabular-nums text-muted-foreground w-14 shrink-0">
                   {new Date(c.date + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" })}
                 </span>
                 <span className="tabular-nums font-medium w-20 shrink-0">${c.amount_fx.toFixed(2)}</span>
-                <span className="text-muted-foreground italic">no Whole Foods order found</span>
+                <span className="text-muted-foreground italic">{wholeFoodsMiss(c, wfScraped)}</span>
               </div>
             ))}
           </AmazonMatchList>

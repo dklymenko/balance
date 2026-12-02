@@ -43,6 +43,8 @@ jobs:
 
       # Source users execute the compiler, test runner, packager, and native
       # build chain, so development dependencies are part of the threat model.
+      # Runtime dependencies are audited strictly; development-only advisories
+      # may be listed, with an expiry date, in npm-advisory-exceptions.json.
       - name: Dependency audit (runtime and development)
         run: npm run audit:all
 
