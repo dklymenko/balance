@@ -207,12 +207,15 @@ export interface ChargeRef {
   type: string;
   pending: boolean;
   split: boolean;
+  // A charge the bank labels Amazon that no Amazon order or Transactions
+  // line explains: it may be a Whole Foods purchase, so it is tried here too.
+  crossLabelled?: boolean;
 }
 
 // A pending charge counts too: matching needs the exact order total, and an
 // in-store Whole Foods amount does not change when the charge posts.
-export function isWholeFoodsCharge(c: Pick<ChargeRef, "description" | "type" | "split">): boolean {
-  return c.type === "debit" && !c.split && WHOLE_FOODS_RE.test(c.description);
+export function isWholeFoodsCharge(c: Pick<ChargeRef, "description" | "type" | "split" | "crossLabelled">): boolean {
+  return c.type === "debit" && !c.split && (!!c.crossLabelled || WHOLE_FOODS_RE.test(c.description));
 }
 
 function dayDiff(a: string, b: string): number {

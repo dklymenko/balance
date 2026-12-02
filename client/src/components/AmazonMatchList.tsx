@@ -55,13 +55,17 @@ interface Props {
   // Rows that can't be selected render a disabled checkbox.
   canSelect?: (row: AmazonMatchRow) => boolean;
   categoryPicker?: AmazonCategoryPicker;
+  // What an unmatched row says.
+  unmatchedText?: string;
   // Further rows of the same review (Whole Foods splits), after these.
   children?: ReactNode;
   // Extra classes for the scrolling list, e.g. a taller max height.
   className?: string;
 }
 
-export default function AmazonMatchList({ rows, selected, onToggle, canSelect = () => true, categoryPicker, children, className }: Props) {
+export default function AmazonMatchList({
+  rows, selected, onToggle, canSelect = () => true, categoryPicker, unmatchedText = "no Amazon order found", children, className,
+}: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const wide = !useCompactLayout();
 
@@ -98,11 +102,14 @@ export default function AmazonMatchList({ rows, selected, onToggle, canSelect = 
                     : <ChevronRight className="w-4 h-4 shrink-0" />}
                   <span className="truncate">{r.summary}</span>
                 </button>
+              ) : r.summary ? (
+                // A digital charge ("Prime Video ad-free") has a summary but no items.
+                <span className={cn("truncate", wide && "min-w-0 flex-1")}>{r.summary}</span>
               ) : (
                 <span className="min-w-0 flex-1 truncate text-muted-foreground">matched (no item details)</span>
               )
             ) : (
-              <span className="min-w-0 flex-1 truncate text-muted-foreground italic">no Amazon order found</span>
+              <span className="min-w-0 flex-1 truncate text-muted-foreground italic">{unmatchedText}</span>
             )}
             {wide && categoryPicker && r.matched && r.summary && (
               <CategoryColumns row={r} picker={categoryPicker} />

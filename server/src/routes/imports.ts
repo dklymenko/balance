@@ -7,6 +7,9 @@ import type { LocalSettings } from "../lib/localSettings.js";
 import { toCents as dollarsToCents, fromCents } from "../lib/finance.js";
 import { getAmazonAccountId, getSetting, setSetting } from "./settings.js";
 import { matchStored, readStoredOrders, wholeFoodsCharges } from "./wholeFoods.js";
+import {
+  describeLine, matchChargesToLines, type FallbackOrder, type TransactionLine,
+} from "../lib/amazonTransactions.js";
 
 interface PreviewRow {
   date: string;       // YYYY-MM-DD
@@ -23,6 +26,10 @@ interface Match {
   index: number;      // position in the input rows array
   summary: string;    // e.g. "Echo Dot (5th Gen) (+3 more)"
   items: string[];    // full item titles, not saved to the DB
+  // "transactions": found through Amazon's Transactions page, not by an
+  // order total.
+  source: "orders" | "transactions";
+  order_id: string | null;
 }
 
 const AMAZON_RE = /amazon|amzn/i;
@@ -159,6 +166,75 @@ function parseBodyOrders(raw: unknown): AmazonOrder[] | null {
   return out;
 }
 
+// What the desktop read from Amazon's Transactions page (only when the order
+// list left charges unmatched). Untrusted HTTP input like `orders`.
+interface TransactionsBody {
+  readable: boolean;
+  lines: TransactionLine[];
+  orders: FallbackOrder[];
+}
+
+const MAX_BODY_LINES = 2_000;
+const MAX_SHIPMENTS = 20;
+const MAX_CENTS = 1e14;
+
+const isCents = (v: unknown, signed = false): v is number =>
+  Number.isSafeInteger(v) && Math.abs(v as number) <= MAX_CENTS && (signed || (v as number) >= 0);
+
+function parseTransactionsBody(raw: unknown): TransactionsBody | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { readable, lines: rawLines, orders: rawOrders } = raw as Record<string, unknown>;
+  if (typeof readable !== "boolean" || !Array.isArray(rawLines) || rawLines.length > MAX_BODY_LINES ||
+      !Array.isArray(rawOrders) || rawOrders.length > MAX_BODY_ORDERS) return null;
+  const lines: TransactionLine[] = [];
+  for (const entry of rawLines) {
+    if (typeof entry !== "object" || entry === null) return null;
+    const { date, merchant, order_id, amount_cents, status, gift_card } = entry as Record<string, unknown>;
+    if (typeof date !== "string" || !isRealDate(date) || typeof merchant !== "string" ||
+        (order_id !== null && typeof order_id !== "string") || !isCents(amount_cents, true) ||
+        typeof status !== "string" || typeof gift_card !== "boolean") return null;
+    lines.push({
+      date, merchant: merchant.slice(0, MAX_ITEM_CHARS),
+      order_id: typeof order_id === "string" ? order_id.slice(0, MAX_ORDER_ID_CHARS) : null,
+      amount_cents, status: status.slice(0, 32), gift_card,
+    });
+  }
+  const orders: FallbackOrder[] = [];
+  for (const entry of rawOrders) {
+    if (typeof entry !== "object" || entry === null) return null;
+    const { order_id, items, whole_foods, shipments, subtotal_cents, grand_total_cents } = entry as Record<string, unknown>;
+    if (typeof order_id !== "string" || !Array.isArray(items) || items.some(i => typeof i !== "string") ||
+        (whole_foods !== undefined && typeof whole_foods !== "boolean") ||
+        (subtotal_cents !== undefined && !isCents(subtotal_cents)) ||
+        (grand_total_cents !== undefined && !isCents(grand_total_cents))) return null;
+    let parsedShipments: FallbackOrder["shipments"];
+    if (shipments !== undefined) {
+      if (!Array.isArray(shipments) || shipments.length > MAX_SHIPMENTS) return null;
+      parsedShipments = [];
+      for (const s of shipments) {
+        const list = (s as { items?: unknown } | null)?.items;
+        if (!Array.isArray(list) || list.length > MAX_ITEMS_PER_ORDER * 5) return null;
+        const shipmentItems: { title: string; price_cents: number }[] = [];
+        for (const it of list) {
+          const { title, price_cents } = (it ?? {}) as Record<string, unknown>;
+          if (typeof title !== "string" || !isCents(price_cents)) return null;
+          shipmentItems.push({ title: title.slice(0, MAX_ITEM_CHARS), price_cents });
+        }
+        parsedShipments.push({ items: shipmentItems });
+      }
+    }
+    orders.push({
+      order_id: order_id.slice(0, MAX_ORDER_ID_CHARS),
+      items: (items as string[]).slice(0, MAX_ITEMS_PER_ORDER * 5).map(i => i.slice(0, MAX_ITEM_CHARS)),
+      ...(whole_foods ? { whole_foods: true } : {}),
+      ...(parsedShipments ? { shipments: parsedShipments } : {}),
+      ...(typeof subtotal_cents === "number" ? { subtotal_cents } : {}),
+      ...(typeof grand_total_cents === "number" ? { grand_total_cents } : {}),
+    });
+  }
+  return { readable, lines, orders };
+}
+
 // Max length of the leading item title kept in the saved summary. Amazon titles
 // run 100–200 chars, so the title is truncated; the full item list stays
 // available for the in-process expander and is never persisted.
@@ -183,15 +259,20 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
   const router = Router();
 
   // POST /api/imports/amazon-match
-  // Body: { rows: PreviewRow[], orders?: AmazonOrder[] }
+  // Body: { rows: PreviewRow[], orders?: AmazonOrder[], transactions?: TransactionsBody }
   // `orders` is the desktop-app path: the Balance Desktop shell scrapes the
   // user's own Amazon order history locally and submits the result here, so
   // the server never touches an Amazon session. Tests can inject a synthetic
   // scrape function; production requires the desktop-supplied `orders` body.
-  // Returns: { matches, matched_count, unmatched_amazon_count, scrape_window, scraped_orders, default_account_id }
+  // `transactions`: lines of Amazon's Transactions page and the items of the
+  // orders they point to; a charge no order total matches is then matched to
+  // a line of its amount within 5 days (see lib/amazonTransactions.ts).
+  // Returns: { matches, matched_count, unmatched_amazon_count, scrape_window, scraped_orders, default_account_id,
+  //            transactions_checked }
   router.post("/amazon-match", async (req, res) => {
     try {
-      const { rows: rawRows, orders: rawOrders } = req.body as { rows?: unknown; orders?: unknown };
+      const { rows: rawRows, orders: rawOrders, transactions: rawTransactions } =
+        req.body as { rows?: unknown; orders?: unknown; transactions?: unknown };
       const rows = parseRows(rawRows);
       if (!rows) return res.status(400).json({ error: "rows must contain at most 1,000 valid transaction previews" });
 
@@ -201,6 +282,16 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
         if (!bodyOrders) {
           return res.status(400).json({
             error: "orders must be an array (max 500) of { amazon_order_id, order_date: YYYY-MM-DD, amount_usd: number, items: string[] }",
+          });
+        }
+      }
+
+      let fallback: TransactionsBody | null = null;
+      if (rawTransactions !== undefined && rawTransactions !== null) {
+        fallback = parseTransactionsBody(rawTransactions);
+        if (!fallback) {
+          return res.status(400).json({
+            error: "transactions must be { readable, lines (max 2,000), orders (max 500) } as the desktop app reads them",
           });
         }
       }
@@ -222,6 +313,7 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
           scrape_window: null,
           scraped_orders: 0,
           default_account_id: amazonDefaultAccountId,
+          transactions_checked: false,
         });
       }
 
@@ -263,7 +355,27 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
         );
         if (hit) {
           hit.used = true;
-          matches.push({ _id: row._id ?? null, index: i, summary: summarizeItems(hit.items), items: hit.items });
+          matches.push({
+            _id: row._id ?? null, index: i, summary: summarizeItems(hit.items), items: hit.items,
+            source: "orders", order_id: hit.amazon_order_id,
+          });
+        }
+      }
+
+      // Charges no order total explains: a line of the Transactions page.
+      if (fallback?.readable) {
+        const matched = new Set(matches.map(m => m.index));
+        const open = candidatesSorted.filter(({ i }) => !matched.has(i));
+        const charges = open.map(({ row }) => ({ date: row.date, amountCents: toCents(row.amount), credit: row.type === "credit" }));
+        const orderItems = new Map(fallback.orders.map(o => [o.order_id, o]));
+        for (const [c, l] of matchChargesToLines(charges, fallback.lines)) {
+          const { i, row } = open[c];
+          const found = describeLine(fallback.lines[l], charges[c].amountCents, orderItems);
+          if (!found) continue;
+          matches.push({
+            _id: row._id ?? null, index: i, summary: found.summary ?? summarizeItems(found.items), items: found.items,
+            source: "transactions", order_id: found.line.order_id,
+          });
         }
       }
       matches.sort((a, b) => a.index - b.index);
@@ -278,6 +390,7 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
         scrape_window: { from: fromIso, to: toIso },
         scraped_orders: scraped.length,
         default_account_id: amazonDefaultAccountId,
+        transactions_checked: !!fallback?.readable,
       });
     } catch (err) {
       console.error("[amazon-match]", err);

@@ -27,6 +27,47 @@ export interface ScrapeTarget {
   date: string; // YYYY-MM-DD
   amount_usd: number;
   whole_foods: boolean; // a Whole Foods charge (matched to Whole Foods orders)
+  // A credit (refund) on the bank side: on Amazon's Transactions page it can
+  // only be a refunded line.
+  credit?: boolean;
+}
+
+// One line of Amazon's Transactions page (Your Payments > Transactions).
+export interface AmazonTransactionLine {
+  date: string; // YYYY-MM-DD, as Amazon dates the line
+  merchant: string; // "AMZN Mktp US", "Ad free for PrimeVideo", or "" when the page shows none
+  order_id: string | null;
+  amount_cents: number; // negative: a charge; positive: a refund
+  status: string; // "Charged", "Pending", "Refunded", ...
+  gift_card: boolean; // paid from the Amazon Gift Card balance, never a bank charge
+}
+
+// Items of an order a Transactions line points to: from the order list when
+// the scrape read it, else from the order's details page.
+export interface AmazonFallbackOrder {
+  order_id: string;
+  items: string[];
+  whole_foods?: boolean;
+  // Details page only: the items grouped by shipment, and the totals that
+  // turn a shipment's item prices into the amount charged for it.
+  shipments?: { items: { title: string; price_cents: number }[] }[];
+  subtotal_cents?: number;
+  grand_total_cents?: number;
+}
+
+// What the Transactions page fallback read. `readable` is false when the
+// page never showed its list (sign-in abandoned, layout changed).
+export interface AmazonTransactionsRead {
+  readable: boolean;
+  lines: AmazonTransactionLine[];
+  orders: AmazonFallbackOrder[];
+  page_loads: number; // Transactions page loads plus order details loads
+}
+
+export interface AmazonScrapeResult {
+  orders: AmazonOrder[];
+  // null: every Amazon charge had its order, so the page was never opened.
+  transactions: AmazonTransactionsRead | null;
 }
 
 export interface AmazonSelectors {

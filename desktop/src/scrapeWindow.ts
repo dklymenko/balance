@@ -15,10 +15,11 @@ function parseTargets(raw: unknown): ScrapeTarget[] | null {
   const out: ScrapeTarget[] = [];
   for (const t of raw) {
     if (typeof t !== "object" || t === null) return null;
-    const { date, amount_usd, whole_foods } = t as Record<string, unknown>;
+    const { date, amount_usd, whole_foods, credit } = t as Record<string, unknown>;
     if (!isCalendarDate(date) || typeof amount_usd !== "number" || !Number.isFinite(amount_usd) ||
-        amount_usd < 0 || typeof whole_foods !== "boolean") return null;
-    out.push({ date, amount_usd, whole_foods });
+        amount_usd < 0 || typeof whole_foods !== "boolean" ||
+        (credit !== undefined && typeof credit !== "boolean")) return null;
+    out.push({ date, amount_usd, whole_foods, ...(credit ? { credit: true } : {}) });
   }
   return out;
 }
@@ -44,14 +45,17 @@ const dayDiff = (a: string, b: string) =>
   Math.abs(Date.parse(a + "T00:00:00Z") - Date.parse(b + "T00:00:00Z")) / 86_400_000;
 
 // The targets still without their own scraped order of the same amount within
-// the matching window (each order serves one target).
-function uncoveredTargets(targets: readonly ScrapeTarget[], orders: readonly AmazonOrder[]): ScrapeTarget[] {
+// the matching window (each order serves one target). Charges and orders are
+// taken in the server's order (oldest first, then smallest), so for Amazon
+// charges this is exactly the set routes/imports.ts leaves unmatched.
+export function uncoveredTargets(targets: readonly ScrapeTarget[], orders: readonly AmazonOrder[]): ScrapeTarget[] {
   const used = new Set<number>();
   const missing: ScrapeTarget[] = [];
   const sorted = [...targets].sort((a, b) => a.date.localeCompare(b.date) || a.amount_usd - b.amount_usd);
+  const pool = [...orders].sort((a, b) => a.order_date.localeCompare(b.order_date) || a.amount_usd - b.amount_usd);
   for (const t of sorted) {
     const days = t.whole_foods ? WHOLE_FOODS_MATCH_DAYS : AMAZON_MATCH_DAYS;
-    const hit = orders.findIndex((o, i) =>
+    const hit = pool.findIndex((o, i) =>
       !used.has(i) && !o.needs_total && !!o.whole_foods === t.whole_foods &&
       cents(o.amount_usd) === cents(t.amount_usd) && dayDiff(o.order_date, t.date) <= days);
     if (hit < 0) missing.push(t);

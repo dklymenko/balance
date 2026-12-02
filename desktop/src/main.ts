@@ -5,8 +5,9 @@ import {
 import path from "node:path";
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
-import { scrapeAmazonOrders } from "./scraper";
+import { scrapeAmazon, scrapeAmazonOrders } from "./scraper";
 import { parseScrapeWindow } from "./scrapeWindow";
+import type { ScrapeWindow } from "./types";
 import { amazonPartitionFor, CLOUD_AUTH_PARTITION, LOCAL_PARTITION } from "./partitions";
 import { forgetAmazonSignIn } from "./amazonSession";
 import {
@@ -1506,7 +1507,7 @@ async function checkForUpdates(silent: boolean): Promise<void> {
 // to Amazon in the scrape window), so a second concurrent run makes no sense.
 let scrapeInFlight = false;
 
-ipcMain.handle("amazon:scrape", async (event, rawWindow: unknown) => {
+async function runScrape<T>(event: Electron.IpcMainInvokeEvent, rawWindow: unknown, run: (w: ScrapeWindow) => Promise<T>): Promise<T> {
   // Only the Balance app loaded in our own shell may drive the scraper. The
   // sender must match the active app origin.
   assertAppSender(event);
@@ -1519,11 +1520,18 @@ ipcMain.handle("amazon:scrape", async (event, rawWindow: unknown) => {
   }
   scrapeInFlight = true;
   try {
-    return await scrapeAmazonOrders(scrapeWindow);
+    return await run(scrapeWindow);
   } finally {
     scrapeInFlight = false;
   }
-});
+}
+
+ipcMain.handle("amazon:scrape", (event, rawWindow: unknown) => runScrape(event, rawWindow, scrapeAmazonOrders));
+
+// The order list plus, only for charges it leaves unmatched, Amazon's
+// Transactions page (scrapeAmazonWithTransactions on the bridge).
+ipcMain.handle("amazon:scrape-with-transactions", (event, rawWindow: unknown) =>
+  runScrape(event, rawWindow, w => scrapeAmazon(w, { transactions: true })));
 
 ipcMain.handle("amazon:forget-sign-in", async (event) => {
   assertAppSender(event);

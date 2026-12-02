@@ -27,6 +27,13 @@ import {
 // reads each Whole Foods order's details page, and a matched order is
 // offered as a split of the charge by item category, saved with
 // PATCH { splits } after the user confirms.
+//
+// Charges no order total explains (a shipment charged on its own, a gift
+// card paying part, a digital subscription) are looked up on Amazon's
+// Transactions page, which the desktop opens only when such charges remain.
+// They show and save like any other match. An Amazon charge still
+// unexplained is then tried against the Whole Foods orders: an in-store
+// purchase the bank labels Amazon becomes a Whole Foods split row.
 
 export interface AmazonCandidate {
   id: number;
@@ -52,6 +59,13 @@ interface MatchResult {
   summary: string;
   items: string[];
 }
+
+// What the unmatched rows say after a run: whether the Transactions page
+// was checked too, or could not be read.
+type TransactionsCheck = "none" | "checked" | "unreadable";
+
+// Description given to an Amazon-labelled charge saved as a Whole Foods split.
+const WHOLE_FOODS_DESCRIPTION = "Whole Foods Market";
 
 // How often the banner checks whether a Cloud sync pulled new rows, and how
 // long it waits after a sync before re-running detection.
@@ -305,6 +319,7 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
   const [wfProposals, setWfProposals] = useState<Record<number, Proposal>>({});
   const [taxChecked, setTaxChecked] = useState<Set<number>>(new Set());
   const [savingTax, setSavingTax] = useState(false);
+  const [transactionsCheck, setTransactionsCheck] = useState<TransactionsCheck>("none");
   const proposalSeq = useRef<Record<number, number>>({});
   const started = useRef(false);
   // The scraped Whole Foods orders, to say why a charge found no match.
@@ -333,10 +348,20 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
         // The charges go along as targets so the scrape stops paging once
         // each has an order of its amount.
         const targets = [
-          ...candidates.map(c => ({ date: c.date, amount_usd: c.amount_fx, whole_foods: false })),
+          ...candidates.map(c => ({
+            date: c.date, amount_usd: c.amount_fx, whole_foods: false, ...(c.type === "credit" ? { credit: true } : {}),
+          })),
           ...wholeFoods.map(c => ({ date: c.date, amount_usd: c.amount_fx, whole_foods: true })),
         ];
-        const scrapedOrders = await bridge.scrapeAmazon({ ...scrapeWindowFor(all.map(c => c.date))!, targets });
+        const scrapeWindow = { ...scrapeWindowFor(all.map(c => c.date))!, targets };
+        // A shell with the Transactions page fallback reads it only for
+        // charges the order list leaves unmatched; older shells read the
+        // order list alone.
+        const scrape = bridge.scrapeAmazonWithTransactions
+          ? await bridge.scrapeAmazonWithTransactions(scrapeWindow)
+          : { orders: await bridge.scrapeAmazon(scrapeWindow), transactions: null };
+        const scrapedOrders = scrape.orders;
+        const fallback = scrape.transactions;
         // Whole Foods orders are store purchases, never an Amazon-account charge.
         const orders = scrapedOrders.filter(o => !o.whole_foods)
           .map(o => ({ amazon_order_id: o.amazon_order_id, order_date: o.order_date, amount_usd: o.amount_usd, items: o.items }));
@@ -360,14 +385,18 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
           const res = await fetch("/api/imports/amazon-match", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ rows, orders }),
+            body: JSON.stringify({
+              rows, orders,
+              ...(fallback ? { transactions: { readable: fallback.readable, lines: fallback.lines, orders: fallback.orders } } : {}),
+            }),
           });
           if (!res.ok) {
             const err = await res.json().catch(() => ({})) as { error?: string };
             throw new Error(err.error ?? res.statusText);
           }
-          const json = await res.json() as { matches: MatchResult[]; scraped_orders: number };
+          const json = await res.json() as { matches: MatchResult[]; scraped_orders: number; transactions_checked?: boolean };
           scrapedCount = json.scraped_orders + wfOrders.length;
+          if (fallback) setTransactionsCheck(json.transactions_checked ? "checked" : "unreadable");
           const byId = new Map(json.matches.filter(m => m._id).map(m => [m._id as string, m]));
           preview = candidates.map(c => {
             const m = byId.get(String(c.id));
@@ -378,7 +407,12 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
           });
         }
 
-        const wf = wholeFoods.length > 0 || wfOrders.length > 0 ? (await matchWholeFoods(wfOrders)).matches : [];
+        // Amazon charges still unexplained are tried as Whole Foods charges
+        // too; one that matches shows as a Whole Foods row only.
+        const unexplained = preview.filter(r => !r.matched).map(r => Number(r.id));
+        const wf = wholeFoods.length > 0 || wfOrders.length > 0 ? (await matchWholeFoods(wfOrders, unexplained)).matches : [];
+        const wfIds = new Set(wf.map(m => m.transaction.id));
+        preview = preview.filter(r => !wfIds.has(Number(r.id)));
 
         // Suggest from the new description (the item summary), not the raw
         // descriptor; only categories valid for the charge's type count.
@@ -514,11 +548,15 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
     }
     const confirmedIds = results.filter(r => selected.has(r.id) && r.summary).map(r => Number(r.id));
     const doneOrders: string[] = [];
+    const amazonIds = new Set(candidates.map(c => c.id));
     for (const m of selectedWf) {
+      // An Amazon-labelled charge that turned out to be a Whole Foods
+      // purchase is renamed, so it is not offered as an Amazon charge again.
+      const tx = amazonIds.has(m.transaction.id) ? { ...m.transaction, description: WHOLE_FOODS_DESCRIPTION } : m.transaction;
       const res = await fetch(`/api/transactions/${m.transaction.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(splitPatchBody(m.transaction, wfProposals[m.transaction.id].parts)),
+        body: JSON.stringify(splitPatchBody(tx, wfProposals[m.transaction.id].parts)),
       }).catch(() => null);
       if (res?.ok) doneOrders.push(m.order.order_id); else failed += 1;
     }
@@ -552,6 +590,7 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
           Balance opens your Amazon order history in a private desktop window and matches each charge
           by amount and date. Confirmed matches replace the bank's description with the item names
           and save the category you pick; amounts, dates and accounts are not changed.
+          {getDesktopBridge()?.scrapeAmazonWithTransactions && " Charges no order explains are looked up on Amazon's Transactions page."}
           {wholeFoods.length > 0 && " A Whole Foods order is split by item category instead; its parts add up to the bank amount."}
         </p>
         {matching && <p role="status" className="text-sm text-muted-foreground">Matching {plural(runCount, "charge")}…</p>}
@@ -559,6 +598,11 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
         {results && (
           <p className="text-sm text-muted-foreground">
             {matchedCount} of {plural(totalCount, "charge")} matched · compared with {scraped} orders
+          </p>
+        )}
+        {results && transactionsCheck === "unreadable" && (
+          <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
+            Amazon's Transactions page couldn't be read, so charges without an order stay unmatched for now.
           </p>
         )}
         {unknownTax.length > 0 && (
@@ -586,6 +630,8 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
         {results && totalCount > 0 && (
           <AmazonMatchList
             rows={results} selected={selected} onToggle={toggle} canSelect={r => !!r.summary}
+            unmatchedText={transactionsCheck === "checked"
+              ? "no Amazon order found, and not found on your Transactions page either" : undefined}
             className="lg:max-h-none"
             categoryPicker={{
               categories,

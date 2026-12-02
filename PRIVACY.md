@@ -39,7 +39,11 @@ The following actions use the network only when you explicitly request them:
   transaction's description, together with any category you pick, and syncs
   like any other edit. Whole Foods orders found in that run also have their
   order details page read in the same window; the parsed items stay on this
-  Mac, and only the split you confirm syncs. Its dedicated
+  Mac, and only the split you confirm syncs. Only when charges remain
+  unmatched after the order history, the same window also reads Amazon's
+  Transactions page (Your Payments) and the details pages of the orders it
+  points to; what it reads stays on this Mac and is not kept after the run.
+  Its dedicated
   session persists on this Mac so you do not need to sign in on every launch.
   Cookie values are encrypted using macOS Keychain-backed protection and are
   never synced to Balance Cloud. Settings > Amazon sign-in can remove the

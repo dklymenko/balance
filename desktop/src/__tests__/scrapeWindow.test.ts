@@ -33,6 +33,14 @@ describe("parseScrapeWindow targets", () => {
       expect(parseScrapeWindow({ ...base, targets: bad })).toBeNull();
     }
   });
+
+  it("keeps the credit flag of a refund and rejects a malformed one", () => {
+    const credit = [{ date: "2026-11-29", amount_usd: 43.89, whole_foods: false, credit: true }];
+    expect(parseScrapeWindow({ ...base, targets: credit })).toEqual({ ...base, targets: credit });
+    expect(parseScrapeWindow({ ...base, targets: [{ ...credit[0], credit: false }] }))
+      .toEqual({ ...base, targets: [{ date: "2026-11-29", amount_usd: 43.89, whole_foods: false }] });
+    expect(parseScrapeWindow({ ...base, targets: [{ ...credit[0], credit: "yes" }] })).toBeNull();
+  });
 });
 
 describe("allTargetsCovered", () => {

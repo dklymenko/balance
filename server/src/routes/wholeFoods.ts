@@ -50,6 +50,7 @@ export interface WholeFoodsCharge {
   needs_review: boolean;
   exclude_from_reports: boolean;
   split: boolean;
+  crossLabelled?: boolean;
 }
 
 function shiftDays(iso: string, days: number): string {
@@ -89,9 +90,10 @@ export async function readTaxedSettings(db: DrizzleDB): Promise<Record<string, b
 }
 
 // Recent unsplit debit charges (pending or posted) whose description names
-// Whole Foods, on any account. Newest first. A pending one matches only an
-// order of exactly its amount, like any other.
-export async function wholeFoodsCharges(db: DrizzleDB): Promise<WholeFoodsCharge[]> {
+// Whole Foods, on any account, plus those of `crossLabelledIds` (charges the
+// bank labels Amazon that no Amazon order explains). Newest first. A pending
+// one matches only an order of exactly its amount, like any other.
+export async function wholeFoodsCharges(db: DrizzleDB, crossLabelledIds: readonly number[] = []): Promise<WholeFoodsCharge[]> {
   const rows = await db.select({
     id: transactions.id,
     uuid: transactions.uuid,
@@ -111,11 +113,14 @@ export async function wholeFoodsCharges(db: DrizzleDB): Promise<WholeFoodsCharge
       eq(transactions.type, "debit"),
     ))
     .orderBy(desc(transactions.date), desc(transactions.id));
-  const named = rows.filter(r => WHOLE_FOODS_RE.test(r.description));
+  const cross = new Set(crossLabelledIds);
+  const named = rows.filter(r => WHOLE_FOODS_RE.test(r.description) || cross.has(r.id));
   if (named.length === 0) return [];
   const split = new Set((await db.select({ id: transactionSplits.transaction_id }).from(transactionSplits)
     .where(inArray(transactionSplits.transaction_id, named.map(r => r.id)))).map(r => r.id));
-  return named.filter(r => !split.has(r.id)).map(r => ({ ...r, split: false }));
+  return named.filter(r => !split.has(r.id)).map(r => ({
+    ...r, split: false, ...(!WHOLE_FOODS_RE.test(r.description) ? { crossLabelled: true } : {}),
+  }));
 }
 
 export function matchStored(orders: StoredOrder[], charges: WholeFoodsCharge[]) {
@@ -166,16 +171,25 @@ export function createWholeFoodsRouter(db: DrizzleDB) {
   const router = Router();
 
   // POST /api/imports/wholefoods/match
-  // Body: { orders: [{ amazon_order_id, order_date, amount_usd, text }] }, the
+  // Body: { orders: [{ amazon_order_id, order_date, amount_usd, text }], charge_ids? }, the
   // desktop scraper's Whole Foods orders with their details-page text.
   // Stores them with the orders kept from earlier runs, then pairs each with
   // an unsplit Whole Foods charge (pending or posted) of the same amount within 3 days.
+  // `charge_ids`: Amazon-labelled charges the Amazon match left unexplained,
+  // tried as Whole Foods charges too (an in-store purchase the bank labels
+  // Amazon).
   // -> { matches: [{ order, transaction }], unmatched_orders, incomplete_orders }
   router.post("/match", async (req, res) => {
     try {
-      const incoming = parseBodyOrders((req.body as { orders?: unknown })?.orders);
+      const body = req.body as { orders?: unknown; charge_ids?: unknown };
+      const incoming = parseBodyOrders(body?.orders);
       if (!incoming) {
         return res.status(400).json({ error: `orders must be an array (max ${MAX_BODY_ORDERS}) of { amazon_order_id, order_date: YYYY-MM-DD, amount_usd, text }` });
+      }
+      const chargeIds = body?.charge_ids ?? [];
+      if (!Array.isArray(chargeIds) || chargeIds.length > MAX_STORED_ORDERS * 10 ||
+          chargeIds.some(id => !Number.isSafeInteger(id) || (id as number) <= 0)) {
+        return res.status(400).json({ error: "charge_ids must be an array of transaction ids" });
       }
       const byId = new Map((await readStoredOrders(db)).map(o => [o.orderId, o]));
       for (const o of incoming) {
@@ -185,7 +199,7 @@ export function createWholeFoodsRouter(db: DrizzleDB) {
       }
       const orders = [...byId.values()];
       await writeStoredOrders(db, orders);
-      const pairs = matchStored(orders, await wholeFoodsCharges(db));
+      const pairs = matchStored(orders, await wholeFoodsCharges(db, chargeIds as number[]));
       res.json({
         matches: pairs.map(({ order, charge }) => ({
           order: { order_id: order.orderId, order_date: order.date, total_cents: order.totalCents, items: order.items, bag_count: order.bagCount },
