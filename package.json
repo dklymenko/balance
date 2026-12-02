@@ -28,7 +28,7 @@
     "app": "npm exec --workspace=balance-desktop -- electron .",
     "typecheck": "npm run typecheck --workspace=balance-desktop",
     "lint": "npm run lint --workspace=@balance/client",
-    "audit:all": "npm audit --audit-level=high",
+    "audit:all": "node scripts/audit-check.mjs",
     "verify": "npm run hygiene && npm run shared:check && npm run abi:check && npm run lint && npm run build && npm run typecheck && npm test",
     "hygiene": "node scripts/check-release-hygiene.mjs",
     "shared:check": "node scripts/check-shared-drift.mjs",
