@@ -44,7 +44,7 @@ export default function NavShell() {
           as an accessible label and tooltip; below lg the theme control does
           the same. */}
       <header className="sticky top-0 z-30 flex h-14 items-center border-b border-border bg-background">
-        <div className="mx-auto flex w-full min-w-0 max-w-6xl items-center gap-2 px-4 sm:px-6">
+        <div className="mx-auto flex w-full min-w-0 max-w-6xl 2xl:max-w-[96rem] items-center gap-2 px-4 sm:px-6">
           {/* The wordmark makes room for the tabs in the narrowest windows. */}
           <span className="mr-2 hidden shrink-0 select-none text-lg font-bold tracking-tight text-primary sm:inline lg:mr-6">Balance</span>
           <nav aria-label="Primary" className="-ml-2.5 flex min-w-0 items-center gap-0.5 sm:ml-0 text-sm lg:gap-1 lg:text-base">

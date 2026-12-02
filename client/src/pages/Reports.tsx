@@ -339,7 +339,8 @@ function SpendByCategory({ start, end, accountIds, tagIds, rangeLabel, categorie
           {t("reports.noSpend")}
         </div>
       ) : view === "chart" ? (
-        <div className="space-y-2">
+        // Capped so each amount stays near its category on a wide window.
+        <div className="max-w-5xl space-y-2">
           <p className="text-xs text-muted-foreground">Click a category to see its transactions.</p>
           {/* Ranked category list with proportional bars (single column;
               the grand total is already the headline above, so no donut) */}
@@ -410,7 +411,7 @@ function SpendByCategory({ start, end, accountIds, tagIds, rangeLabel, categorie
         </div>
       ) : (
         /* Table view -- the raw numbers, for power users and screen readers. */
-        <div className="overflow-hidden rounded-lg border border-border">
+        <div className="max-w-5xl overflow-hidden rounded-lg border border-border">
           {/* Fixed column widths so every row's amount and % share one right edge. */}
           <table className="w-full table-fixed text-sm">
             <colgroup>
@@ -1060,9 +1061,12 @@ function PeriodComparison({ start, end, accountIds, categories }: {
           {anyChange && (
             <div className="space-y-4 border-t border-border pt-4">
               <h3 className="text-base font-semibold">Spending by category</h3>
-              {renderGroup("Decreased ↓", decreased, "down")}
-              {renderGroup("Increased ↑", increased, "up")}
-              {renderGroup("Not changed", notChanged, "flat")}
+              {/* Capped so each change stays near its category on a wide window. */}
+              <div className="max-w-5xl space-y-4">
+                {renderGroup("Decreased ↓", decreased, "down")}
+                {renderGroup("Increased ↑", increased, "up")}
+                {renderGroup("Not changed", notChanged, "flat")}
+              </div>
             </div>
           )}
         </>
