@@ -10,6 +10,7 @@ import type { ScrapeWindow } from "./types";
 // web content never sees a password.
 contextBridge.exposeInMainWorld("balanceDesktop", {
   scrapeAmazon: (window: ScrapeWindow) => ipcRenderer.invoke("amazon:scrape", window),
+  scrapeAmazonWithTransactions: (window: ScrapeWindow) => ipcRenderer.invoke("amazon:scrape-with-transactions", window),
   amazonSession: {
     forget: () => ipcRenderer.invoke("amazon:forget-sign-in"),
   },

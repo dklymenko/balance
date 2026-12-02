@@ -118,6 +118,17 @@ describe("POST /api/imports/wholefoods/match", () => {
     expect(res.body).toMatchObject({ matches: [], incomplete_orders: 1 });
   });
 
+  it("tries an Amazon-labelled charge it is given as a Whole Foods charge, and only those", async () => {
+    const { app, imported, order } = await setup();
+    const amazon = imported({ description: "Amazon" });
+    let res = await request(app).post("/api/imports/wholefoods/match").send({ orders: [order()] });
+    expect(res.body.matches).toEqual([]);
+    res = await request(app).post("/api/imports/wholefoods/match").send({ orders: [], charge_ids: [amazon.id] });
+    expect(res.body.matches).toHaveLength(1);
+    expect(res.body.matches[0].transaction).toMatchObject({ id: amazon.id, description: "Amazon", amount_fx: 103.11 });
+    await request(app).post("/api/imports/wholefoods/match").send({ orders: [], charge_ids: ["1"] }).expect(400);
+  });
+
   it("rejects malformed orders", async () => {
     const { app, order } = await setup();
     await request(app).post("/api/imports/wholefoods/match").send({ orders: [order({ amazon_order_id: "../x" })] }).expect(400);

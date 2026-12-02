@@ -68,9 +68,11 @@ export interface ScrapedWholeFoodsOrder {
   text: string;
 }
 
-export function matchWholeFoods(orders: ScrapedWholeFoodsOrder[]) {
+// `chargeIds`: Amazon-labelled charges no Amazon order explains, tried as
+// Whole Foods charges too.
+export function matchWholeFoods(orders: ScrapedWholeFoodsOrder[], chargeIds: number[] = []) {
   return postJson<{ matches: WholeFoodsMatch[]; unmatched_orders: number; incomplete_orders: number }>(
-    "/api/imports/wholefoods/match", { orders });
+    "/api/imports/wholefoods/match", chargeIds.length > 0 ? { orders, charge_ids: chargeIds } : { orders });
 }
 
 export function proposeSplit(order: WholeFoodsOrder, categoryIds: (number | null)[]) {

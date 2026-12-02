@@ -29,6 +29,42 @@ export interface ScrapeTarget {
   date: string; // YYYY-MM-DD
   amount_usd: number;
   whole_foods: boolean; // a Whole Foods charge (matched to Whole Foods orders)
+  credit?: boolean; // a refund on the bank side
+}
+
+// One line of Amazon's Transactions page (Your Payments > Transactions).
+export interface DesktopTransactionLine {
+  date: string; // YYYY-MM-DD
+  merchant: string;
+  order_id: string | null;
+  amount_cents: number; // negative: a charge; positive: a refund
+  status: string;
+  gift_card: boolean;
+}
+
+// Items of an order a Transactions line points to (order list or details page).
+export interface DesktopFallbackOrder {
+  order_id: string;
+  items: string[];
+  whole_foods?: boolean;
+  shipments?: { items: { title: string; price_cents: number }[] }[];
+  subtotal_cents?: number;
+  grand_total_cents?: number;
+}
+
+// What the Transactions page fallback read; posted as-is to
+// /api/imports/amazon-match as `transactions`.
+export interface DesktopTransactionsRead {
+  readable: boolean; // false: the page never showed its list
+  lines: DesktopTransactionLine[];
+  orders: DesktopFallbackOrder[];
+  page_loads: number;
+}
+
+export interface DesktopScrapeResult {
+  orders: DesktopAmazonOrder[];
+  // null: the order list matched every Amazon charge; the page was not opened.
+  transactions: DesktopTransactionsRead | null;
 }
 
 // Shell app-lock state/controls. All password entry happens in a native
@@ -93,6 +129,10 @@ export interface DesktopBridge {
   // Opens the local Amazon window (user signs in there if needed) and
   // resolves with orders whose order_date falls inside the window.
   scrapeAmazon(window: ScrapeWindow): Promise<DesktopAmazonOrder[]>;
+  // The same, then -- only for Amazon charges (targets) the order list leaves
+  // unmatched -- Amazon's Transactions page and the order details pages it
+  // points to. Optional for older shells.
+  scrapeAmazonWithTransactions?(window: ScrapeWindow): Promise<DesktopScrapeResult>;
   // Controls only the isolated Amazon browser profile. No cookies or tokens
   // cross this bridge.
   amazonSession?: DesktopAmazonSession;

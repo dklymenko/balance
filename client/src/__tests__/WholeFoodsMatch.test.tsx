@@ -131,8 +131,10 @@ describe("Whole Foods orders in the Amazon match review", () => {
     const { scrape, row } = await openReview();
     expect(scrape).toHaveBeenCalledOnce();
     expect(callsTo("/api/imports/amazon-match")[0].body.orders).toEqual([SCRAPED[0]]);
+    // The Amazon charge no order matched is tried as a Whole Foods charge too.
     expect(callsTo("/api/imports/wholefoods/match")[0].body).toEqual({
       orders: [{ amazon_order_id: ORDER.order_id, order_date: "2026-11-25", amount_usd: 18.43, text: "Purchased on …" }],
+      charge_ids: [AMAZON.id],
     });
     expect(within(row).getByText("Split Whole Foods order (3 items)")).toBeInTheDocument();
     expect(await within(row).findByRole("button", { name: /Split into 2 parts/ })).toBeInTheDocument();

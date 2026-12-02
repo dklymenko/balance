@@ -64,8 +64,14 @@ charge on any card is matched to its Amazon order the same way and offered as
 a split by item category, with the bag fee and sales tax already allocated so
 the parts add up to the bank amount.
 
-The matching handles the awkward parts: split shipments, deferred billing, and
-orders that bill days after you place them. You sign in directly on Amazon's
+Most charges match an order by its total. The ones that don't (a shipment
+charged on its own, an order paid partly with a gift card, a Prime Video
+subscription, an order that bills weeks after you place it) are looked up on
+Amazon's own Transactions page, which lists every card charge with its order
+number. Balance opens that page only when such charges remain, reads it only
+as far back as they need, and opens an order's details page only when the
+order history did not already show its items. A Whole Foods purchase that your
+bank labels Amazon is offered as a Whole Foods split. You sign in directly on Amazon's
 site in a dedicated desktop window. Balance never reads your password or sends
 your Amazon session data to a Balance service or another third party. Balance
 remembers the dedicated Amazon session on your Mac, with cookie values encrypted

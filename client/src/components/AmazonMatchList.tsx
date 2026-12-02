@@ -41,11 +41,15 @@ interface Props {
   // Rows that can't be selected render a disabled checkbox.
   canSelect?: (row: AmazonMatchRow) => boolean;
   categoryPicker?: AmazonCategoryPicker;
+  // What an unmatched row says.
+  unmatchedText?: string;
   // Further rows of the same review (Whole Foods splits), after these.
   children?: ReactNode;
 }
 
-export default function AmazonMatchList({ rows, selected, onToggle, canSelect = () => true, categoryPicker, children }: Props) {
+export default function AmazonMatchList({
+  rows, selected, onToggle, canSelect = () => true, categoryPicker, unmatchedText = "no Amazon order found", children,
+}: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   function toggleExpanded(id: string) {
@@ -80,11 +84,14 @@ export default function AmazonMatchList({ rows, selected, onToggle, canSelect = 
                     : <ChevronRight className="w-4 h-4 shrink-0" />}
                   <span className="truncate">{r.summary}</span>
                 </button>
+              ) : r.summary ? (
+                // A digital charge ("Prime Video ad-free") has a summary but no items.
+                <span className="truncate">{r.summary}</span>
               ) : (
                 <span className="text-muted-foreground">matched (no item details)</span>
               )
             ) : (
-              <span className="text-muted-foreground italic">no Amazon order found</span>
+              <span className="text-muted-foreground italic">{unmatchedText}</span>
             )}
           </div>
           {categoryPicker && r.matched && r.summary && (

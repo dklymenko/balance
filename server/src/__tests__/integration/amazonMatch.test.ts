@@ -323,6 +323,85 @@ describe("POST /api/imports/amazon-match", () => {
     });
   });
 
+  describe("Transactions page fallback (desktop bridge)", () => {
+    const SPLIT = "113-2535313-2608533";
+    const line = (date: string, amount: number, over: Record<string, unknown> = {}) => ({
+      date, merchant: "AMZN Mktp US", order_id: SPLIT, amount_cents: Math.round(amount * 100), status: "Charged",
+      gift_card: false, ...over,
+    });
+    const transactions = {
+      readable: true,
+      lines: [
+        line("2026-11-29", -4.99, { merchant: "Ad free for PrimeVideo", order_id: "D01-7955904-9357939" }),
+        line("2026-11-29", -7.29),
+        line("2026-11-27", -45.64),
+        line("2026-11-24", -65.89, { merchant: "", order_id: "113-5208918-6227503", gift_card: true }),
+      ],
+      orders: [{
+        order_id: SPLIT, items: ["Kids Rash Guard", "Sun Hoodie", "Rash Guard Set"],
+        shipments: [
+          { items: [{ title: "Kids Rash Guard", price_cents: 664 }] },
+          { items: [{ title: "Sun Hoodie", price_cents: 2159 }, { title: "Rash Guard Set", price_cents: 1999 }] },
+        ],
+        subtotal_cents: 4822, grand_total_cents: 5293,
+      }],
+    };
+    // The order list holds the split order (its total matches neither charge)
+    // and an order that matches one charge by its total.
+    const orders: AmazonOrder[] = [
+      { amazon_order_id: SPLIT, order_date: "2026-11-25", amount_usd: 52.93, items: ["Kids Rash Guard", "Sun Hoodie", "Rash Guard Set"] },
+      { amazon_order_id: "113-1", order_date: "2026-11-20", amount_usd: 19.99, items: ["USB cable"] },
+    ];
+    const rows = [
+      makeRow({ date: "2026-11-29", amount: "4.99", description: "Amazon Prime", _id: "prime" }),
+      makeRow({ date: "2026-11-27", amount: "7.29", description: "Amazon", _id: "ship1" }),
+      makeRow({ date: "2026-11-26", amount: "45.64", description: "Amazon", _id: "ship2" }),
+      makeRow({ date: "2026-11-24", amount: "65.89", description: "Amazon", _id: "giftcard" }),
+      makeRow({ date: "2026-11-26", amount: "158.67", description: "Amazon", _id: "other" }),
+      makeRow({ date: "2026-11-21", amount: "19.99", description: "Amazon", _id: "cable" }),
+    ];
+
+    it("matches charges no order total explains to their Transactions lines", async () => {
+      const { app } = makeAppWith([]);
+      const res = await request(app).post("/api/imports/amazon-match").send({ rows, orders, transactions });
+      expect(res.status).toBe(200);
+      const byId = new Map((res.body.matches as (Match & { source: string; order_id: string | null })[]).map(m => [m._id, m]));
+      expect(byId.get("cable")).toMatchObject({ source: "orders", summary: "USB cable", order_id: "113-1" });
+      expect(byId.get("prime")).toMatchObject({ source: "transactions", summary: "Prime Video ad-free", items: [] });
+      expect(byId.get("ship1")).toMatchObject({ source: "transactions", summary: "Kids Rash Guard", items: ["Kids Rash Guard"], order_id: SPLIT });
+      expect(byId.get("ship2")).toMatchObject({ summary: "Sun Hoodie (+1 more)", items: ["Sun Hoodie", "Rash Guard Set"] });
+      expect(byId.has("giftcard")).toBe(false);
+      expect(byId.has("other")).toBe(false);
+      expect(res.body).toMatchObject({ matched_count: 4, unmatched_amazon_count: 2, transactions_checked: true });
+    });
+
+    it("leaves the fallback out when the page was not readable or not read", async () => {
+      const { app } = makeAppWith([]);
+      let res = await request(app).post("/api/imports/amazon-match")
+        .send({ rows, orders, transactions: { readable: false, lines: [], orders: [] } });
+      expect(res.body).toMatchObject({ matched_count: 1, transactions_checked: false });
+      res = await request(app).post("/api/imports/amazon-match").send({ rows, orders });
+      expect(res.body).toMatchObject({ matched_count: 1, transactions_checked: false });
+      expect(res.body.matches[0].source).toBe("orders");
+    });
+
+    it("rejects a malformed transactions read", async () => {
+      const { app } = makeAppWith([]);
+      for (const bad of [
+        "x",
+        { readable: true, lines: "x", orders: [] },
+        { readable: true, lines: [line("2026-02-30", -1)], orders: [] },
+        { readable: true, lines: [line("2026-11-29", -1.5, { amount_cents: 1.5 })], orders: [] },
+        { readable: true, lines: [], orders: [{ order_id: SPLIT, items: [1] }] },
+        { readable: true, lines: [], orders: [{ order_id: SPLIT, items: [], shipments: [{ items: [{ title: "x", price_cents: -1 }] }] }] },
+        { readable: true, lines: Array.from({ length: 2001 }, () => line("2026-11-29", -1)), orders: [] },
+      ]) {
+        const res = await request(app).post("/api/imports/amazon-match").send({ rows, orders, transactions: bad });
+        expect(res.status).toBe(400);
+      }
+    });
+  });
+
   it("reports the matched candidate by its original row index", async () => {
     const { app } = makeAppWith([
       { amazon_order_id: "111", order_date: "2026-04-23", amount_usd: 10.00, items: ["Item A"] },
