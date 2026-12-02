@@ -1,14 +1,18 @@
 // Pure import planner for ONE linked account: given this pull's rows and the
-// ledger rows already there, decide what to insert, settle, and remove.
+// ledger rows already there, decide what to insert, settle, redate and
+// remove.
 //
 // Product rules (do not loosen without a decision record):
-// - Only rows the bank feed created (`imported === true`) may ever be settled
-//   or removed. Manual, CSV and pre-sync rows are never edited, removed,
+// - Only rows the bank feed created (`imported === true`) may ever be settled,
+//   redated or removed. Manual, CSV and pre-sync rows are never edited, removed,
 //   merged or re-linked; at most a NEW row is flagged as their possible
 //   duplicate, and the user decides.
 // - Pending rows mirror the bank: an imported pending row the bank no longer
 //   reports is removed. A posted row with a different bank ID from a pending
 //   one is a brand-new row; nothing is carried over from the pending one.
+// - An imported row's date is the bank's: when a posted row's date in the
+//   feed differs from the one stored (e.g. a date-only value once read a day
+//   early), the row is redated to the feed's date. Nothing else changes.
 // - A failed pull changes nothing. A pull whose rows may be incomplete
 //   (allowRemovals: false) adds and settles but never removes.
 
@@ -38,9 +42,17 @@ export interface PlannedSettle {
   tx: FeedTransaction;
 }
 
+// An imported posted row whose stored date differs from the feed's date:
+// update the date only.
+export interface PlannedRedate {
+  uuid: string;
+  tx: FeedTransaction;
+}
+
 export interface ImportPlan {
   inserts: PlannedInsert[];
   settle: PlannedSettle[]; // imported pending row, same bank ID now posted: update in place
+  redate: PlannedRedate[]; // imported posted row, same bank ID, posted in the feed under another date
   removePending: string[]; // uuids of imported pending rows the bank no longer reports
   unchanged: number;
 }
@@ -90,7 +102,7 @@ interface Candidate {
 export function planAccountImport(input: PlanAccountImportInput): ImportPlan {
   const { provider, fetched, fetchSucceeded, existing } = input;
   const allowRemovals = input.allowRemovals !== false;
-  if (!fetchSucceeded) return { inserts: [], settle: [], removePending: [], unchanged: 0 };
+  if (!fetchSucceeded) return { inserts: [], settle: [], redate: [], removePending: [], unchanged: 0 };
 
   const accountIds = new Set(fetched.map((t) => t.providerAccountId));
   if (accountIds.size > 1) throw new Error("planAccountImport takes one account's rows at a time");
@@ -105,13 +117,14 @@ export function planAccountImport(input: PlanAccountImportInput): ImportPlan {
 
   const existingByUuid = new Map<string, ExistingRow>();
   for (const row of existing) existingByUuid.set(row.uuid, row);
-  // HARD RULE, enforced here and nowhere else: settle/remove only ever look
-  // at rows the bank feed created.
+  // HARD RULE, enforced here and nowhere else: settle/redate/remove only ever
+  // look at rows the bank feed created.
   const importedByUuid = new Map<string, ExistingRow>();
   for (const row of existing) if (row.imported === true) importedByUuid.set(row.uuid, row);
 
   const newTxs: { uuid: string; tx: FeedTransaction }[] = [];
   const settle: PlannedSettle[] = [];
+  const redate: PlannedRedate[] = [];
   let unchanged = 0;
   for (const [uuid, tx] of fetchedByUuid) {
     if (!existingByUuid.has(uuid)) {
@@ -119,7 +132,8 @@ export function planAccountImport(input: PlanAccountImportInput): ImportPlan {
       continue;
     }
     const mine = importedByUuid.get(uuid);
-    if (mine && mine.pending && !tx.pending) settle.push({ uuid, tx });
+    if (mine && mine.pending && !tx.pending) settle.push({ uuid, tx }); // a settle writes the date too
+    else if (mine && !mine.pending && !tx.pending && mine.date !== tx.date) redate.push({ uuid, tx });
     else unchanged++;
   }
 
@@ -130,13 +144,16 @@ export function planAccountImport(input: PlanAccountImportInput): ImportPlan {
   const removed = new Set(removePending);
 
   // Possible-duplicate candidates: the ledger as it will look after this
-  // plan's settles and removals, plus inserts planned earlier in this pass.
+  // plan's settles, redates and removals, plus inserts planned earlier in
+  // this pass.
   const settledByUuid = new Map(settle.map((s) => [s.uuid, s.tx]));
+  const redatedByUuid = new Map(redate.map((r) => [r.uuid, r.tx.date]));
   const candidates: Candidate[] = [];
   for (const row of existing) {
     if (removed.has(row.uuid)) continue;
     const settled = row.imported ? settledByUuid.get(row.uuid) : undefined;
-    const date = settled ? settled.date : row.date;
+    const redated = row.imported ? redatedByUuid.get(row.uuid) : undefined;
+    const date = settled ? settled.date : redated ?? row.date;
     candidates.push({
       uuid: row.uuid,
       day: dayNumber(date),
@@ -189,5 +206,6 @@ export function planAccountImport(input: PlanAccountImportInput): ImportPlan {
   }
 
   settle.sort((a, b) => byTx(a.tx, b.tx));
-  return { inserts, settle, removePending, unchanged };
+  redate.sort((a, b) => byTx(a.tx, b.tx));
+  return { inserts, settle, redate, removePending, unchanged };
 }
