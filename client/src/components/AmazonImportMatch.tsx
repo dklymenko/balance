@@ -259,6 +259,22 @@ export default function AmazonImportBanner({ onUpdated, categories = [], matchRe
   );
 }
 
+interface ScrapedWholeFoods { date: string; amount: number; read: boolean; noTotal: boolean }
+
+// Why a Whole Foods charge has no match: no order of its amount within 3 days
+// was found, or one was found but its details page could not be read in full
+// (the server then cannot split it).
+export function wholeFoodsMiss(charge: { date: string; amount_fx: number }, scraped: ScrapedWholeFoods[]): string {
+  const day = (d: string) => Date.parse(d + "T00:00:00Z") / 86_400_000;
+  const near = scraped.filter(o => Math.abs(day(o.date) - day(charge.date)) <= 3);
+  const same = near.filter(o => Math.round(o.amount * 100) === Math.round(charge.amount_fx * 100));
+  if (same.some(o => o.read)) return "order found, but not all its items could be read";
+  if (same.length) return "order found, but its details page didn't load";
+  if (near.some(o => o.noTotal)) return "order nearby, but its total couldn't be read";
+  if (near.length) return `no Whole Foods order of this amount (${near.length} nearby)`;
+  return "no Whole Foods order found";
+}
+
 interface DialogProps {
   candidates: AmazonCandidate[];
   // Whole Foods charges in this run; matched orders become split rows.
@@ -291,6 +307,8 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
   const [savingTax, setSavingTax] = useState(false);
   const proposalSeq = useRef<Record<number, number>>({});
   const started = useRef(false);
+  // The scraped Whole Foods orders, to say why a charge found no match.
+  const [wfScraped, setWfScraped] = useState<ScrapedWholeFoods[]>([]);
 
   const refreshProposal = useCallback(async (m: WholeFoodsMatch, cats: (number | null)[]) => {
     const id = m.transaction.id;
@@ -322,6 +340,8 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
         // Whole Foods orders are store purchases, never an Amazon-account charge.
         const orders = scrapedOrders.filter(o => !o.whole_foods)
           .map(o => ({ amazon_order_id: o.amazon_order_id, order_date: o.order_date, amount_usd: o.amount_usd, items: o.items }));
+        setWfScraped(scrapedOrders.filter(o => o.whole_foods)
+          .map(o => ({ date: o.order_date, amount: o.amount_usd, read: !!o.wholefoods_text, noTotal: !!o.needs_total })));
         const wfOrders = scrapedOrders.flatMap(o =>
           o.whole_foods && o.amazon_order_id && o.wholefoods_text
             ? [{ amazon_order_id: o.amazon_order_id, order_date: o.order_date, amount_usd: o.amount_usd, text: o.wholefoods_text }]
@@ -592,7 +612,7 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
                   {new Date(c.date + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" })}
                 </span>
                 <span className="tabular-nums font-medium w-20 shrink-0">${c.amount_fx.toFixed(2)}</span>
-                <span className="text-muted-foreground italic">no Whole Foods order found</span>
+                <span className="text-muted-foreground italic">{wholeFoodsMiss(c, wfScraped)}</span>
               </div>
             ))}
           </AmazonMatchList>
