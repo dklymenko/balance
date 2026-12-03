@@ -114,7 +114,7 @@ export function splitPatchBody(tx: WholeFoodsCharge, parts: ProposalPart[]) {
 }
 
 // Longest item title kept in a description; the rest becomes "…".
-const MAX_DESCRIPTION_TITLE = 40;
+const MAX_DESCRIPTION_TITLE = 80;
 
 // The description of an order saved in one category, named after its items
 // in receipt order: "Whole Foods: Bananas, Sourdough Loaf and 11 more".

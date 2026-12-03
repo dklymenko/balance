@@ -22,8 +22,9 @@ describe("wholeFoodsDescription", () => {
   });
 
   it("shortens long item titles", () => {
-    const long = "365 by Whole Foods Market, Organic Old Fashioned Rolled Oats, 18 oz";
-    expect(wholeFoodsDescription([{ title: long }])).toBe("Whole Foods: 365 by Whole Foods Market, Organic Old F…");
+    const long = "365 by Whole Foods Market, Organic Old Fashioned Rolled Oats, Gluten Free, 18 oz Canister";
+    expect(wholeFoodsDescription([{ title: long }]))
+      .toBe("Whole Foods: 365 by Whole Foods Market, Organic Old Fashioned Rolled Oats, Gluten Free, 18 oz…");
   });
 });
 

@@ -138,14 +138,14 @@ describe("POST /api/imports/amazon-match", () => {
   });
 
   it("truncates a long single-item title in the saved summary but keeps the full item for the expander", async () => {
-    const longTitle = "Seventh Generation Concentrated Free & Clear Laundry Detergent 99 Loads";
+    const longTitle = "Seventh Generation Concentrated Free & Clear Laundry Detergent, 99 Loads, Unscented, 150 fl oz";
     const { app } = makeAppWith([
       { amazon_order_id: "111", order_date: "2026-04-23", amount_usd: 19.99, items: [longTitle] },
     ]);
     const rows = [makeRow({ amount: "19.99", date: "2026-04-23", description: "AMAZON MKTPL*XYZ" })];
     const res = await request(app).post("/api/imports/amazon-match").send({ rows });
     const m = res.body.matches[0];
-    expect(m.summary.length).toBeLessThanOrEqual(41); // 40-char cap + ellipsis
+    expect(m.summary.length).toBeLessThanOrEqual(81); // 80-char cap + ellipsis
     expect(m.summary.endsWith("…")).toBe(true);
     expect(m.items).toEqual([longTitle]); // full title still available for display
   });

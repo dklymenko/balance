@@ -241,14 +241,14 @@ function parseTransactionsBody(raw: unknown): TransactionsBody | null {
 // Max length of the leading item title kept in the saved summary. Amazon titles
 // run 100–200 chars, so the title is truncated; the full item list stays
 // available for the in-process expander and is never persisted.
-const MAX_SUMMARY_TITLE = 40;
+const MAX_SUMMARY_TITLE = 80;
 
 function truncateTitle(s: string): string {
   return s.length > MAX_SUMMARY_TITLE ? s.slice(0, MAX_SUMMARY_TITLE).trimEnd() + "…" : s;
 }
 
 // "Echo Dot" → "Echo Dot"; ["Echo Dot","Cable","AA"] → "Echo Dot (+2 more)";
-// a long first title is truncated, e.g. "Seventh Generation Concentrated Free & C… (+1 more)".
+// a first title over 80 characters is truncated, with "…".
 // Operates on the structured item list so a comma inside one title never
 // inflates the count.
 export function summarizeItems(items: string[]): string {
