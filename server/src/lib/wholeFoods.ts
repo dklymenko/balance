@@ -40,6 +40,12 @@ const toCents = (s: string) => Math.round(Number(s.replace(/,/g, "")) * 100);
 
 export function parseWholeFoodsOrder(text: string): ParsedWholeFoodsOrder {
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  // The page used to put a product-ID line ("B07FXQ6MH1-0") before each
+  // item; the current page doesn't, and an item is just its title, price
+  // and "Qty:" lines. Without IDs, a title line after a priced item (or
+  // before any) starts the next item; header lines never get a price and
+  // are dropped.
+  const hasIds = lines.some(l => ITEM_ID_RE.test(l));
   const dm = text.match(DATE_RE);
   const month = dm ? MONTHS[dm[1].toLowerCase()] : undefined;
   const date = dm && month ? `${dm[3]}-${month}-${dm[2].padStart(2, "0")}` : null;
@@ -79,8 +85,16 @@ export function parseWholeFoodsOrder(text: string): ParsedWholeFoodsOrder {
       current = {};
       continue;
     }
-    if (!current) continue;
     const price = line.match(PRICE_RE);
+    const qtyLine = QTY_RE.test(line) || TARE_RE.test(line) || PROMO_RE.test(line);
+    if (!hasIds && !price && !qtyLine) {
+      // A text line before this item's price replaces the title: header
+      // lines ("Items in your order") come right before the first item.
+      if (current && current.priceCents == null) current.title = line;
+      else { flush(); current = { title: line }; }
+      continue;
+    }
+    if (!current) continue;
     if (price && current.title && current.priceCents == null) { current.priceCents = toCents(price[1]); continue; }
     const qty = line.match(QTY_RE);
     if (qty) {
@@ -101,7 +115,9 @@ export function parseWholeFoodsOrder(text: string): ParsedWholeFoodsOrder {
     date,
     items,
     bagCount,
-    complete: !expandable && contiguous && (collapsible || indices.length > 0),
+    complete: hasIds
+      ? !expandable && contiguous && (collapsible || indices.length > 0)
+      : !expandable && items.length + bagCount > 0,
   };
 }
 

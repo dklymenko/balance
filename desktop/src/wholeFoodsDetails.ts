@@ -27,7 +27,12 @@ export const readWholeFoodsDetailsInPage = async (
   const textOf = (el: Element | null): string =>
     el ? ((el as HTMLElement).innerText ?? el.textContent ?? "") : "";
   const ITEM_ID = /(?:^|\s)(?:[A-Z0-9]{10}|_ASINLESS_\S*?)-\d+(?=\s|$)/g;
-  const countItems = () => (textOf(document.body).match(ITEM_ID) ?? []).length;
+  // Items are counted by their product-ID lines (older page) or their
+  // "Qty:" lines (the current page shows no IDs), whichever finds more.
+  const countItems = () => {
+    const body = textOf(document.body);
+    return Math.max((body.match(ITEM_ID) ?? []).length, (body.match(/^\s*Qty:/gm) ?? []).length);
+  };
   const controlWithText = (re: RegExp): HTMLElement | null => {
     const candidates = Array.from(document.querySelectorAll("a, button, [role='button'], input[type='submit'], span"));
     const hit = candidates.find(el => re.test((textOf(el) || (el as HTMLInputElement).value || "").trim()));

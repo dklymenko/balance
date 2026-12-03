@@ -101,6 +101,16 @@ describe("extractionScript", () => {
     ]);
   });
 
+  it("reads the total when the card shows its labels in capitals, as the live page does", () => {
+    // amazon.com styles the labels uppercase; innerText returns "ORDER PLACED" / "TOTAL".
+    const card = wholeFoodsCard("113-6963532-8172260", { date: CARD[1], total: CARD[3], store: CARD[5] })
+      .replace(`>${CARD[0]}<`, ">ORDER PLACED<").replace(`>${CARD[2]}<`, ">TOTAL<");
+    page([card]);
+    expect(extract()).toEqual([{
+      amazon_order_id: "113-6963532-8172260", order_date: "2026-11-29", amount_usd: 96.59, items: [], whole_foods: true,
+    }]);
+  });
+
   it("marks a Whole Foods card without a total to be read from its invoice", () => {
     page([
       regularCard("112-1111111-1111111", "November 30, 2026", "$15.00", "Echo Dot"),
