@@ -154,3 +154,42 @@ describe("matchWholeFoodsOrders", () => {
     expect(pairs.map(p => [p.order.orderId, p.charge.id]).sort()).toEqual([["A", 2], ["B", 1]]);
   });
 });
+
+// The current order-details page has no product-ID lines: each item is its
+// title, price and "Qty:" lines. Real page text from three orders; each list
+// adds up to the amount the card was charged.
+describe("parseWholeFoodsOrder on the current page layout (no product IDs)", () => {
+  const cents = (o: ReturnType<typeof parseWholeFoodsOrder>) => o.items.reduce((a, i) => a + i.priceCents, 0);
+
+  it("reads every item of an expanded order that ends with Collapse", () => {
+    const o = parseWholeFoodsOrder(fixture("current-page-4-items-collapse.txt"));
+    expect(o.complete).toBe(true);
+    expect(o.date).toBe("2026-11-27");
+    expect(o.items.map(i => [i.title.slice(0, 30), i.priceCents, i.quantity, i.unit])).toEqual([
+      ["Straus Family Creamery Organic", 799, 1, "each"],
+      ["Organic Blueberries, 1 Pint", 699, 1, "each"],
+      ["Straus Family Creamery Organic", 1099, 1, "each"],
+      ["365 by Whole Foods Market, Org", 549, 1, "each"],
+    ]);
+    expect(cents(o)).toBe(3146);
+  });
+
+  it("reads items sold by weight, with Tare Weight lines", () => {
+    const o = parseWholeFoodsOrder(fixture("current-page-weighed-items.txt"));
+    expect(o.complete).toBe(true);
+    expect(o.items.map(i => [i.priceCents, i.quantity, i.unit])).toEqual([[1338, 2, "each"], [237, 2.39, "lb"]]);
+    expect(cents(o)).toBe(1575);
+  });
+
+  it("treats a short list without a Collapse control as complete", () => {
+    const o = parseWholeFoodsOrder(fixture("current-page-no-collapse.txt"));
+    expect(o.complete).toBe(true);
+    expect(o.items).toHaveLength(3);
+    expect(cents(o)).toBe(3535);
+  });
+
+  it("is incomplete while the page still offers View all items", () => {
+    const text = fixture("current-page-4-items-collapse.txt").replace("Collapse", "View all items");
+    expect(parseWholeFoodsOrder(text).complete).toBe(false);
+  });
+});

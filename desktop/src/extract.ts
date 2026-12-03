@@ -137,7 +137,9 @@ const extractWholeFoodsOrdersInPage = (): {
     if (!id || seen.has(id)) continue;
     seen.add(id);
 
-    const t = text.match(/Total[^$]{0,40}\$\s*(\d{1,3}(?:,\d{3})+\.\d{2}|\d+\.\d{2})/);
+    // Case-insensitive: the live card renders "TOTAL" (CSS uppercase), and
+    // innerText returns it in capitals.
+    const t = text.match(/Total[^$]{0,40}\$\s*(\d{1,3}(?:,\d{3})+\.\d{2}|\d+\.\d{2})/i);
     const total = t ? parseFloat(t[1].replace(/,/g, "")) : null;
     out.push({
       amazon_order_id: id,
