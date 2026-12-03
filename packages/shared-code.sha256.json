@@ -6,7 +6,7 @@
   "packages/core/src/bankImport/errors.ts": "858041847833c08e0219cfdc0f4b4d1b78903fdb4bc98bbebbb236e0b2c0e0e1",
   "packages/core/src/bankImport/ids.ts": "6fda8c69b9dac874005311935dd4f62ec184c6d40d3eaf5864ca70196c4e69ac",
   "packages/core/src/bankImport/index.ts": "f170059d8cfd8483f359f9b2c6e80df574fee2558ef7d0753415278741940881",
-  "packages/core/src/bankImport/plan.ts": "1437a05eb4692902957b47ee7d71218b84855522cada39bb54ba8518566efb49",
+  "packages/core/src/bankImport/plan.ts": "7ddfeaee4430082e2c18458d3ee3229c4e715d7bf182d420c7145b633bb16652",
   "packages/core/src/bankImport/simplefin.ts": "c2e5cb0b57af22a6695dfe787ce83f3afd93a6d53f7fa8c8d32895cbe25b9a53",
   "packages/core/src/bankImport/simplefinClient.ts": "a7ad212305bf484e0e07dcf3e3ec333b1bbd323f9f1f8f4c9a31c9be50350295",
   "packages/core/src/bankImport/types.ts": "063fea7ff4b1de79e4303812de2cbc1d2e021c07066c304c3089a91edf1e2fe8",

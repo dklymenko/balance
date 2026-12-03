@@ -58,15 +58,6 @@ describe("planAccountImport", () => {
     expect(p.settle).toEqual([]);
   });
 
-  it("a posted row with the same amount but a new id is still a new insert, not carried over", () => {
-    const p = plan(
-      [feed("POSTED-9", "2026-11-21", -5000)],
-      [imported("PEND-1", "2026-11-20", -5000, { pending: true })],
-    );
-    expect(p.removePending).toEqual([uuidOf("PEND-1")]);
-    expect(p.inserts).toHaveLength(1);
-    expect(p.inserts[0]).toMatchObject({ uuid: uuidOf("POSTED-9"), possibleDuplicateOf: null });
-  });
 
   it("hold applied twice, then one dropped", () => {
     const first = plan(
@@ -233,6 +224,126 @@ describe("planAccountImport", () => {
     expect(forward.inserts.map((i) => i.tx.providerTxId)).toEqual(["Z", "A", "B"]);
     expect(forward.settle.map((s) => s.tx.providerTxId)).toEqual(["S1", "S2"]);
     expect(forward.removePending).toEqual([uuidOf("R1"), uuidOf("R2")]);
+  });
+
+  describe("posted under a new bank id", () => {
+    const pend = (id: string, date: string, amountCents: number, opts: Partial<ExistingRow> = {}) =>
+      imported(id, date, amountCents, { pending: true, ...opts });
+    const rekey = (pendingId: string, tx: FeedTransaction) =>
+      ({ uuid: uuidOf(pendingId), tx, newExternalId: externalIdFor("simplefin", ACCOUNT, tx.providerTxId) });
+
+    it("settles the pending twin in place and re-keys it: no insert, no removal", () => {
+      const posted = feed("POSTED-9", "2026-11-21", -5000);
+      const p = plan([posted], [pend("PEND-1", "2026-11-20", -5000)]);
+      expect(p).toEqual({ inserts: [], settle: [rekey("PEND-1", posted)], redate: [], removePending: [], unchanged: 0 });
+    });
+
+    it("pairs even when removals are not allowed", () => {
+      const posted = feed("POSTED-9", "2026-11-27", -5000);
+      const p = planAccountImport({
+        provider: "simplefin", fetched: [posted], existing: [pend("PEND-1", "2026-11-26", -5000)],
+        fetchSucceeded: true, allowRemovals: false,
+      });
+      expect(p).toEqual({ inserts: [], settle: [rekey("PEND-1", posted)], redate: [], removePending: [], unchanged: 0 });
+    });
+
+    it("pairs on the same day and up to 7 days later, never 8 days later or earlier than the pending row", () => {
+      for (const [date, pairs] of [
+        ["2026-11-20", true], ["2026-11-27", true], ["2026-11-28", false], ["2026-11-19", false],
+      ] as const) {
+        const p = plan([feed("POSTED", date, -5000)], [pend("PEND", "2026-11-20", -5000)]);
+        expect(p.settle.length, date).toBe(pairs ? 1 : 0);
+        expect(p.inserts.length, date).toBe(pairs ? 0 : 1);
+        expect(p.removePending, date).toEqual(pairs ? [] : [uuidOf("PEND")]);
+      }
+    });
+
+    it("does not pair while the feed still lists the pending row under its own id", () => {
+      const p = plan(
+        [feed("PEND-1", "2026-11-20", -5000, { pending: true }), feed("POSTED-9", "2026-11-21", -5000)],
+        [pend("PEND-1", "2026-11-20", -5000)],
+      );
+      expect(p.settle).toEqual([]);
+      expect(p.removePending).toEqual([]);
+      expect(p.inserts.map((i) => i.uuid)).toEqual([uuidOf("POSTED-9")]);
+      expect(p.unchanged).toBe(1);
+    });
+
+    it("does not pair when the amount differs by a cent or the direction differs", () => {
+      for (const amount of [-5001, -4999, 5000]) {
+        const p = plan([feed("POSTED-9", "2026-11-21", amount)], [pend("PEND-1", "2026-11-20", -5000)]);
+        expect(p.settle, String(amount)).toEqual([]);
+        expect(p.inserts.map((i) => i.uuid), String(amount)).toEqual([uuidOf("POSTED-9")]);
+        expect(p.removePending, String(amount)).toEqual([uuidOf("PEND-1")]);
+      }
+    });
+
+    it("a new pending row never pairs", () => {
+      const p = plan([feed("PEND-2", "2026-11-21", -5000, { pending: true })], [pend("PEND-1", "2026-11-20", -5000)]);
+      expect(p.settle).toEqual([]);
+      expect(p.inserts.map((i) => i.uuid)).toEqual([uuidOf("PEND-2")]);
+    });
+
+    it("two identical pending charges and two posted rows pair one-to-one, closest date first", () => {
+      const a = feed("POST-A", "2026-11-28", -1299);
+      const b = feed("POST-B", "2026-11-29", -1299);
+      const existing = [pend("PEND-1", "2026-11-26", -1299), pend("PEND-2", "2026-11-28", -1299)];
+      const p = plan([b, a], existing);
+      // POST-A/PEND-2 is 0 days apart, so it goes first; POST-B takes PEND-1.
+      expect(p).toEqual({
+        inserts: [], settle: [rekey("PEND-2", a), rekey("PEND-1", b)], redate: [], removePending: [], unchanged: 0,
+      });
+      expect(plan([a, b], [...existing].reverse())).toEqual(p);
+    });
+
+    it("identical pending charges on one day pair earliest first, and an extra posted row is a new insert", () => {
+      const rows = [feed("POST-B", "2026-11-28", -1299), feed("POST-A", "2026-11-28", -1299), feed("POST-C", "2026-11-28", -1299)];
+      const p = plan(rows, [pend("PEND-2", "2026-11-27", -1299), pend("PEND-1", "2026-11-27", -1299)]);
+      expect(p.settle.map((s) => [s.uuid, s.tx.providerTxId])).toEqual([
+        [uuidOf("PEND-1"), "POST-A"], [uuidOf("PEND-2"), "POST-B"],
+      ]);
+      expect(p.inserts.map((i) => i.uuid)).toEqual([uuidOf("POST-C")]);
+      expect(p.removePending).toEqual([]);
+    });
+
+    it("never pairs a manual row, nor a posted imported row", () => {
+      const manualPending: ExistingRow = { ...manual("m-1", "2026-11-20", -5000), pending: true };
+      const p = plan(
+        [feed("POSTED-9", "2026-11-21", -5000)],
+        [manualPending, imported("OLD-POSTED", "2026-11-20", -5000, { description: "Other" })],
+      );
+      expect(p.settle).toEqual([]);
+      expect(p.inserts).toEqual([expect.objectContaining({ uuid: uuidOf("POSTED-9"), possibleDuplicateOf: "m-1" })]);
+    });
+
+    it("a later pull reporting the new id finds the re-keyed row: unchanged, or redated", () => {
+      // After the re-keyed settle the row keeps PEND-1's uuid and carries
+      // POSTED-9's external id.
+      const rekeyed = imported("PEND-1", "2026-11-21", -5000, { externalId: externalIdFor("simplefin", ACCOUNT, "POSTED-9") });
+      expect(plan([feed("POSTED-9", "2026-11-21", -5000)], [rekeyed]))
+        .toEqual({ inserts: [], settle: [], redate: [], removePending: [], unchanged: 1 });
+      const moved = feed("POSTED-9", "2026-11-22", -5000);
+      expect(plan([moved], [rekeyed]))
+        .toEqual({ inserts: [], settle: [], redate: [{ uuid: uuidOf("PEND-1"), tx: moved }], removePending: [], unchanged: 0 });
+    });
+
+    it("a re-keyed row reported under both ids counts once", () => {
+      const rekeyed = imported("PEND-1", "2026-11-21", -5000, { externalId: externalIdFor("simplefin", ACCOUNT, "POSTED-9") });
+      const p = plan([feed("PEND-1", "2026-11-20", -5000, { pending: true }), feed("POSTED-9", "2026-11-21", -5000)], [rekeyed]);
+      expect(p).toEqual({ inserts: [], settle: [], redate: [], removePending: [], unchanged: 2 });
+    });
+
+    it("a re-keyed settle is a posted candidate for possible duplicates under its new external id", () => {
+      // A second posted row with the same description two days later is
+      // flagged against the re-keyed row, as it would be against any posted
+      // import.
+      const p = plan(
+        [feed("POSTED-9", "2026-11-21", -5000), feed("REISSUED", "2026-11-23", -5000)],
+        [pend("PEND-1", "2026-11-20", -5000)],
+      );
+      expect(p.settle).toEqual([rekey("PEND-1", feed("POSTED-9", "2026-11-21", -5000))]);
+      expect(p.inserts).toEqual([expect.objectContaining({ uuid: uuidOf("REISSUED"), possibleDuplicateOf: uuidOf("PEND-1") })]);
+    });
   });
 
   describe("redate", () => {
