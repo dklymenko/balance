@@ -520,6 +520,12 @@ describe("GET /api/transactions", () => {
     await request(app).post("/api/transactions").send({ account_id: acc.id, category_id: cat.id, date: "2025-06-01", description: "with-cat", amount_fx: 5, exchange_rate: 1, amount_usd: 5, type: "debit" });
     await request(app).post("/api/transactions").send({ account_id: acc.id, date: "2025-06-02", description: "no-cat", amount_fx: 5, exchange_rate: 1, amount_usd: 5, type: "debit" });
 
+    // A transfer has no category either, but isn't "uncategorized".
+    const other = await createAccount(app, 0);
+    expect((await request(app).post("/api/transactions/transfer").send({
+      from_account_id: acc.id, to_account_id: other.id, date: "2025-06-03", description: "move", amount_fx: 3,
+    })).status).toBe(201);
+
     const uncat = await request(app).get("/api/transactions?uncategorized=1");
     expect(uncat.body.total).toBe(1);
     expect(uncat.body.rows[0].description).toBe("no-cat");
