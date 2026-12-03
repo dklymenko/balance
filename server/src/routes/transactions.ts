@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { randomUUID } from "node:crypto";
-import { eq, desc, inArray, and, or, gte, lte, isNull, sql, type SQL } from "drizzle-orm";
+import { eq, desc, inArray, and, or, gte, lte, isNull, ne, sql, type SQL } from "drizzle-orm";
 import { parse } from "csv-parse/sync";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -443,9 +443,10 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
       if (types === null) return res.status(400).json({ error: "types must be a comma-separated list of debit|credit|transfer" });
       if (types !== undefined) conds.push(inArray(transactions.type, types));
 
-      // Uncategorized only (category_id IS NULL and not split).
+      // Uncategorized only: no category, not split, and not a transfer
+      // (transfers never carry a category).
       if (q.uncategorized === "1" || q.uncategorized === "true") {
-        conds.push(isNull(transactions.category_id), sql`NOT ${isSplitTx()}`);
+        conds.push(isNull(transactions.category_id), ne(transactions.type, "transfer"), sql`NOT ${isSplitTx()}`);
       }
 
       // Bank import review: rows still awaiting review ("Unreviewed").
