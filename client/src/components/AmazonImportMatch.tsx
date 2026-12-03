@@ -11,7 +11,7 @@ import { useCompactLayout } from "@/lib/useMediaQuery";
 import { cn } from "@/lib/utils";
 import { suggestMany } from "@/lib/categorization";
 import {
-  forgetOrders, matchWholeFoods, proposeSplit, saveTaxedCategories, splitPatchBody,
+  forgetOrders, guessOrderCategory, matchWholeFoods, oneCategoryPatchBody, proposeSplit, saveTaxedCategories, splitPatchBody,
   type Proposal, type WholeFoodsMatch,
 } from "@/lib/wholeFoods";
 
@@ -24,9 +24,11 @@ import {
 // pushes to Balance Cloud like any other edit.
 //
 // Whole Foods charges (any account) run in the same batch: the scrape also
-// reads each Whole Foods order's details page, and a matched order is
-// offered as a split of the charge by item category, saved with
-// PATCH { splits } after the user confirms.
+// reads each Whole Foods order's details page. A matched order gets one
+// category for the whole order and is saved like an Amazon match, named
+// after its items; behind "Split by item" the user can give items their own
+// categories, and an order in two or more is saved as a split of the charge
+// with PATCH { splits }.
 //
 // Charges no order total explains (a shipment charged on its own, a gift
 // card paying part, a digital subscription) are looked up on Amazon's
@@ -64,7 +66,8 @@ interface MatchResult {
 // was checked too, or could not be read.
 type TransactionsCheck = "none" | "checked" | "unreadable";
 
-// Description given to an Amazon-labelled charge saved as a Whole Foods split.
+// Description given to an Amazon-labelled charge saved as a Whole Foods split
+// (an order saved in one category is named after its items instead).
 const WHOLE_FOODS_DESCRIPTION = "Whole Foods Market";
 
 // How often the banner checks whether a Cloud sync pulled new rows, and how
@@ -302,7 +305,8 @@ const wfKey = (txId: number) => `wf-${txId}`;
 // Runs the scrape + match as soon as it opens (it only opens from the
 // "Match now" click), then lets the user confirm which charges to update and
 // pick each one's category, pre-selected from the item summary. Whole Foods
-// orders show as split rows with per-item categories and prefilled parts.
+// orders show with one category for the order, pre-selected from what its
+// items' predictions agree on, and per-item categories behind "Split by item".
 export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categories = [], onClose }: DialogProps) {
   const wide = !useCompactLayout();
   const [matching, setMatching] = useState(true);
@@ -315,6 +319,11 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
   const [chosen, setChosen] = useState<Record<string, number | null>>({});
   const [alternatives, setAlternatives] = useState<Record<string, number[]>>({});
   const [wfMatches, setWfMatches] = useState<WholeFoodsMatch[]>([]);
+  // Per Whole Foods charge: the order's one category, the chips offered while
+  // it has none, and each item's category (all the order's one unless the
+  // user split it by item).
+  const [wfCategory, setWfCategory] = useState<Record<number, number | null>>({});
+  const [wfSuggestions, setWfSuggestions] = useState<Record<number, number[]>>({});
   const [wfItemCats, setWfItemCats] = useState<Record<number, (number | null)[]>>({});
   const [wfProposals, setWfProposals] = useState<Record<number, Proposal>>({});
   const [taxChecked, setTaxChecked] = useState<Set<number>>(new Set());
@@ -418,7 +427,9 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
         // descriptor; only categories valid for the charge's type count.
         // A confident prediction is pre-selected; otherwise its top guesses
         // become chips under the picker. Whole Foods items get the same
-        // suggestion, by item title, one request for the whole run.
+        // suggestion, by item title, one request for the whole run; the
+        // order's category is the one they agree on (by amount), else the
+        // charge's own, else none with the items' top guesses as chips.
         const toSuggest = preview.filter(r => r.summary);
         const wfItems = wf.flatMap(m => m.order.items.map(it => ({
           description: it.title, amount_cents: it.priceCents, type: "debit" as const, date: m.transaction.date,
@@ -443,17 +454,25 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
           else nextAlternatives[r.id] = p.alternatives.map(a => a.category_id).filter(id => fits(id, type)).slice(0, 3);
         });
         let k = toSuggest.length;
+        const nextWfCategory: Record<number, number | null> = {};
+        const nextWfSuggestions: Record<number, number[]> = {};
         const nextItemCats: Record<number, (number | null)[]> = {};
         for (const m of wf) {
-          nextItemCats[m.transaction.id] = m.order.items.map(() => {
-            const p = predictions[k++];
-            return p?.category_id != null && fits(p.category_id, "debit") ? p.category_id : null;
-          });
+          const id = m.transaction.id;
+          const guess = guessOrderCategory(m.order.items, predictions.slice(k, k + m.order.items.length), c => fits(c, "debit"));
+          k += m.order.items.length;
+          const own = fits(m.transaction.category_id, "debit") ? m.transaction.category_id : null;
+          const category = guess.agreed ?? own;
+          nextWfCategory[id] = category;
+          nextWfSuggestions[id] = guess.suggestions;
+          nextItemCats[id] = m.order.items.map(() => category);
         }
         setChosen(nextChosen);
         setAlternatives(nextAlternatives);
         setResults(preview);
         setWfMatches(wf);
+        setWfCategory(nextWfCategory);
+        setWfSuggestions(nextWfSuggestions);
         setWfItemCats(nextItemCats);
         setSelected(new Set([...preview.filter(r => r.summary).map(r => r.id), ...wf.map(m => wfKey(m.transaction.id))]));
         setScraped(scrapedCount);
@@ -474,15 +493,32 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
     });
   }
 
-  function setItemCategory(m: WholeFoodsMatch, index: number, categoryId: number | null) {
-    const cats = [...(wfItemCats[m.transaction.id] ?? [])];
-    cats[index] = categoryId;
+  // The order's one category: every item gets it.
+  function setOrderCategory(m: WholeFoodsMatch, categoryId: number | null) {
+    const cats = m.order.items.map(() => categoryId);
+    setWfCategory(prev => ({ ...prev, [m.transaction.id]: categoryId }));
     setWfItemCats(prev => ({ ...prev, [m.transaction.id]: cats }));
     void refreshProposal(m, cats);
   }
 
-  // Categories in the proposals whose sales tax treatment is still unknown.
-  const unknownTax = [...new Set(Object.values(wfProposals).flatMap(p => p.unknown_tax_category_ids))]
+  // One item's category, overriding the order's for that item only. Items
+  // that end up all in one category make that the order's category.
+  function setItemCategory(m: WholeFoodsMatch, index: number, categoryId: number | null) {
+    const cats = m.order.items.map((_, i) => wfItemCats[m.transaction.id]?.[i] ?? null);
+    cats[index] = categoryId;
+    setWfItemCats(prev => ({ ...prev, [m.transaction.id]: cats }));
+    if (cats.every(c => c === cats[0])) setWfCategory(prev => ({ ...prev, [m.transaction.id]: cats[0] }));
+    void refreshProposal(m, cats);
+  }
+
+  const itemCats = (m: WholeFoodsMatch) => m.order.items.map((_, i) => wfItemCats[m.transaction.id]?.[i] ?? null);
+  // An order whose items are in two or more categories is saved as a split.
+  const isSplit = (m: WholeFoodsMatch) => new Set(itemCats(m)).size > 1;
+
+  // Categories in the split orders' proposals whose sales tax treatment is
+  // still unknown. An order in one category takes the whole charge, so tax
+  // doesn't matter there.
+  const unknownTax = [...new Set(wfMatches.filter(isSplit).flatMap(m => wfProposals[m.transaction.id]?.unknown_tax_category_ids ?? []))]
     .filter(id => categories.some(c => c.id === id));
 
   async function saveTax() {
@@ -503,7 +539,10 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
   const candidateCategory = new Map(candidates.map(c => [String(c.id), c.category_id]));
   const amazonMissing = (results ?? []).filter(r =>
     selected.has(r.id) && r.summary && (chosen[r.id] ?? candidateCategory.get(r.id) ?? null) === null).length;
+  // An order in one category needs that category; a split needs one for
+  // every part.
   const wfBlocked = selectedWf.some(m => {
+    if (!isSplit(m)) return itemCats(m)[0] === null;
     const p = wfProposals[m.transaction.id];
     return !p || p.parts.length === 0 || p.parts.some(part => part.categoryId === null);
   });
@@ -555,13 +594,20 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
     const doneOrders: string[] = [];
     const amazonIds = new Set(candidates.map(c => c.id));
     for (const m of selectedWf) {
-      // An Amazon-labelled charge that turned out to be a Whole Foods
-      // purchase is renamed, so it is not offered as an Amazon charge again.
+      // An order in one category is saved like an Amazon match: the
+      // category and a description naming its items, no split. A split
+      // keeps the description, except that an Amazon-labelled charge that
+      // turned out to be a Whole Foods purchase is renamed, so it is not
+      // offered as an Amazon charge again.
+      const cats = itemCats(m);
       const tx = amazonIds.has(m.transaction.id) ? { ...m.transaction, description: WHOLE_FOODS_DESCRIPTION } : m.transaction;
+      const body = isSplit(m)
+        ? splitPatchBody(tx, wfProposals[m.transaction.id].parts)
+        : oneCategoryPatchBody(m.transaction, cats[0]!, m.order.items);
       const res = await fetch(`/api/transactions/${m.transaction.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(splitPatchBody(tx, wfProposals[m.transaction.id].parts)),
+        body: JSON.stringify(body),
       }).catch(() => null);
       if (res?.ok) doneOrders.push(m.order.order_id); else failed += 1;
     }
@@ -596,7 +642,7 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
           by amount and date. Confirmed matches replace the bank's description with the item names
           and save the category you pick; amounts, dates and accounts are not changed.
           {getDesktopBridge()?.scrapeAmazonWithTransactions && " Charges no order explains are looked up on Amazon's Transactions page."}
-          {wholeFoods.length > 0 && " A Whole Foods order is split by item category instead; its parts add up to the bank amount."}
+          {wholeFoods.length > 0 && " A Whole Foods order is saved in one category and named after its items; split by item instead, its parts add up to the bank amount."}
         </p>
         {matching && <p role="status" className="text-sm text-muted-foreground">Matching {plural(runCount, "charge")}…</p>}
         {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
@@ -648,7 +694,10 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
             {wfMatches.map(m => (
               <WholeFoodsSplitRow
                 key={m.transaction.id} match={m} categories={categories}
-                itemCategories={wfItemCats[m.transaction.id] ?? []}
+                category={wfCategory[m.transaction.id] ?? null}
+                onCategory={id => setOrderCategory(m, id)}
+                suggestions={wfSuggestions[m.transaction.id] ?? []}
+                itemCategories={itemCats(m)}
                 proposal={wfProposals[m.transaction.id] ?? null}
                 selected={selected.has(wfKey(m.transaction.id))}
                 onToggle={() => toggle(wfKey(m.transaction.id))}
@@ -674,7 +723,7 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
           </p>
         )}
         {wfBlocked && (
-          <p className="text-sm text-amber-700 dark:text-amber-300">Choose a category for every Whole Foods item before saving.</p>
+          <p className="text-sm text-amber-700 dark:text-amber-300">Choose a category for each Whole Foods order before saving.</p>
         )}
         <DialogFooter className="sm:justify-between">
           <Button variant="outline" onClick={close} disabled={saving}>Close</Button>

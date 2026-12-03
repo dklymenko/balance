@@ -200,13 +200,13 @@ describe("an Amazon-labelled Whole Foods purchase", () => {
       charge_ids: [OTHER.id, IN_STORE.id],
     });
     const row = await within(dialog).findByTestId(`wholefoods-${IN_STORE.id}`);
-    expect(within(row).getByText("Split Whole Foods order (2 items)")).toBeInTheDocument();
+    expect(within(row).getByText("Whole Foods order (2 items)")).toBeInTheDocument();
     expect(within(dialog).getAllByRole("checkbox", { name: /\$35\.35 charge/ })).toHaveLength(1);
     expect(within(dialog).getByText("3 of 4 charges matched · compared with 4 orders")).toBeInTheDocument();
     expect(within(dialog).getAllByText("no Amazon order found, and not found on your Transactions page either")).toHaveLength(1);
   });
 
-  it("is saved as a Whole Foods Market split", async () => {
+  it("is saved in one category, named after its items", async () => {
     setBridge();
     const { dialog, onUpdated } = await openReview();
     const row = await within(dialog).findByTestId(`wholefoods-${IN_STORE.id}`);
@@ -220,6 +220,9 @@ describe("an Amazon-labelled Whole Foods purchase", () => {
     const patches = calls.filter(c => c.method === "PATCH");
     expect(patches).toHaveLength(1);
     expect(patches[0].url).toBe(`/api/transactions/${IN_STORE.id}`);
-    expect(patches[0].body).toMatchObject({ description: "Whole Foods Market", category_id: GROCERIES, amount_fx: 35.35, needs_review: false });
+    expect(patches[0].body).toMatchObject({
+      description: "Whole Foods: Organic Bananas and Sourdough Loaf", category_id: GROCERIES, amount_fx: 35.35, needs_review: false,
+    });
+    expect(patches[0].body.splits).toBeUndefined();
   });
 });

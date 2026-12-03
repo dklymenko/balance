@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
 // so their pickers line up with these. The suggestions before it take only
 // the room they need, so a row without any keeps a longer summary.
 export const WIDE_PICKER = "h-7 w-56 xl:w-64";
-const WIDE_CHIPS = "max-w-[22rem]";
+export const WIDE_CHIPS = "max-w-[22rem]";
 // Indent of the lines under a charge, to the summary column.
 export const WIDE_INDENT = "ml-[11rem]";
 
@@ -136,17 +136,23 @@ function suggestedChips(row: AmazonMatchRow, picker: AmazonCategoryPicker): Cate
   return (picker.suggestions?.(row) ?? []).map(id => picker.categories.find(c => c.id === id)).filter((c): c is Category => !!c);
 }
 
-function Chips({ row, picker, chips, className }: { row: AmazonMatchRow; picker: AmazonCategoryPicker; chips: Category[]; className?: string }) {
+// The suggestion chips under or before a picker, shared with the Whole
+// Foods rows.
+export function SuggestionChips({ chips, onPick, className }: { chips: Category[]; onPick: (categoryId: number) => void; className?: string }) {
   return (
     <div className={cn("flex flex-wrap gap-1", className)} aria-label="Suggested categories">
       {chips.map(c => (
-        <button key={c.id} type="button" onClick={() => picker.onChange(row.id, c.id)}
+        <button key={c.id} type="button" onClick={() => onPick(c.id)}
           className="max-w-full truncate rounded-full border border-dashed border-sky-300 px-2 py-0.5 text-[11px] text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30">
           {c.name}
         </button>
       ))}
     </div>
   );
+}
+
+function Chips({ row, picker, chips, className }: { row: AmazonMatchRow; picker: AmazonCategoryPicker; chips: Category[]; className?: string }) {
+  return <SuggestionChips chips={chips} onPick={id => picker.onChange(row.id, id)} className={className} />;
 }
 
 function Picker({ row, picker, className }: { row: AmazonMatchRow; picker: AmazonCategoryPicker; className?: string }) {

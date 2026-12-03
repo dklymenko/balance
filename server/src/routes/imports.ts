@@ -39,10 +39,13 @@ const AMAZON_RE = /amazon|amzn/i;
 const RAW_DESCRIPTOR_RE = /\*|MKTP|AMZN\.COM|AMAZON\.COM/i;
 // Shape of summarizeItems() output with more than one item.
 const ITEM_SUMMARY_RE = /\(\+\d+ more\)$/;
+// A Whole Foods order saved in one category, named after its items (an item
+// title may mention Amazon).
+const WHOLE_FOODS_SUMMARY_RE = /^Whole Foods: /;
 
 export function isRawAmazonDescriptor(description: string): boolean {
   const d = description.trim();
-  return AMAZON_RE.test(d) && RAW_DESCRIPTOR_RE.test(d) && !ITEM_SUMMARY_RE.test(d);
+  return AMAZON_RE.test(d) && RAW_DESCRIPTOR_RE.test(d) && !ITEM_SUMMARY_RE.test(d) && !WHOLE_FOODS_SUMMARY_RE.test(d);
 }
 
 // A charge in the designated Amazon account still named after Amazon.
@@ -51,7 +54,7 @@ export function isRawAmazonDescriptor(description: string): boolean {
 // already replaced it with an item summary.
 export function isAmazonCharge(description: string): boolean {
   const d = description.trim();
-  return AMAZON_RE.test(d) && !ITEM_SUMMARY_RE.test(d);
+  return AMAZON_RE.test(d) && !ITEM_SUMMARY_RE.test(d) && !WHOLE_FOODS_SUMMARY_RE.test(d);
 }
 
 // The cleaned payee SimpleFIN reports for an Amazon charge ("Amazon",

@@ -102,6 +102,36 @@ describe("POST /api/imports/wholefoods/match", () => {
     expect(res.body.unmatched_orders).toBe(0);
   });
 
+  it("never brings back an order whose charge was saved in one category, unsplit", async () => {
+    const { app, imported, order, groceries } = await setup();
+    const tx = imported();
+    let res = await request(app).post("/api/imports/wholefoods/match").send({ orders: [order()] });
+    expect(res.body.matches).toHaveLength(1);
+
+    await request(app).patch(`/api/transactions/${tx.id}`).send({
+      account_id: tx.account_id, date: tx.date, description: "Whole Foods: Bananas, Sourdough and 15 more", amount_fx: 103.11,
+      exchange_rate: 1, type: "debit", category_id: groceries, needs_review: false,
+    }).expect(200);
+    await request(app).post("/api/imports/wholefoods/done").send({ order_ids: ["113-2286523-7450608"] }).expect(200);
+
+    // The next run scrapes the same order again: it is neither stored nor matched.
+    res = await request(app).post("/api/imports/wholefoods/match").send({ orders: [order()] });
+    expect(res.body).toMatchObject({ matches: [], unmatched_orders: 0, incomplete_orders: 0 });
+    res = await request(app).get("/api/imports/amazon-candidates?all=1");
+    expect(res.body.wholefoods).toEqual([]);
+    // Another order still matches as before.
+    const other = imported({ amount_fx: 2000, amount_usd: 2000 });
+    res = await request(app).post("/api/imports/wholefoods/match")
+      .send({ orders: [order({ amazon_order_id: "113-0000000-0000001", amount_usd: 20 })] });
+    expect(res.body.matches.map((m: { transaction: { id: number } }) => m.transaction.id)).toEqual([other.id]);
+  });
+
+  it("only accepts order ids as done", async () => {
+    const { app } = await setup();
+    await request(app).post("/api/imports/wholefoods/done").send({ order_ids: ["../x"] }).expect(400);
+    await request(app).post("/api/imports/wholefoods/done").send({ order_ids: [1] }).expect(400);
+  });
+
   it("matches a pending charge only to an order of exactly its amount", async () => {
     const { app, imported, order } = await setup();
     const tx = imported({ pending: true });
