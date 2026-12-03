@@ -12,10 +12,16 @@ import { getSetting, setSetting } from "./settings.js";
 // Whole Foods order's details page in its Amazon window (only after the
 // user's "Match now") and posts the page text here; the parsed orders stay on
 // this machine in the local, unsynced settings table until they match a bank
-// charge. Nothing is written to the ledger here: the client saves a split the
-// user confirmed through PATCH /api/transactions/:id { splits }.
+// charge. Nothing is written to the ledger here: the client saves what the
+// user confirmed through PATCH /api/transactions/:id, an order in one
+// category as a plain categorized charge, a split with { splits }.
 
 const ORDERS_KEY = "wholefoods_orders";
+// Orders whose charge the user saved: [{ orderId, date }]. A later scrape of
+// the same order is ignored, so it is never stored or matched again (a
+// charge saved in one category is still unsplit and would match it).
+const DONE_KEY = "wholefoods_done_orders";
+const MAX_DONE_ORDERS = 2000;
 // Per-category "Sales tax at grocery stores": { [categoryId]: boolean }.
 const TAX_KEY = "wholefoods_taxed_categories";
 export const BAG_FEE_CENTS = 10;
@@ -82,6 +88,23 @@ async function writeStoredOrders(db: DrizzleDB, orders: StoredOrder[]): Promise<
   const kept = orders.filter(o => o.date >= cutoff)
     .sort((a, b) => b.date.localeCompare(a.date)).slice(0, MAX_STORED_ORDERS);
   await setSetting(db, ORDERS_KEY, JSON.stringify(kept));
+}
+
+interface DoneOrder { orderId: string; date: string }
+
+async function readDoneOrders(db: DrizzleDB): Promise<DoneOrder[]> {
+  const raw = await readJson<unknown>(db, DONE_KEY, []);
+  return Array.isArray(raw)
+    ? raw.filter((d): d is DoneOrder => typeof d?.orderId === "string" && typeof d?.date === "string")
+    : [];
+}
+
+// Kept as long as the orders themselves: an older order is never matched.
+async function writeDoneOrders(db: DrizzleDB, done: DoneOrder[]): Promise<void> {
+  const cutoff = shiftDays(todayIso(), -KEEP_ORDER_DAYS);
+  const kept = done.filter(d => d.date >= cutoff)
+    .sort((a, b) => b.date.localeCompare(a.date)).slice(0, MAX_DONE_ORDERS);
+  await setSetting(db, DONE_KEY, JSON.stringify(kept));
 }
 
 export async function readTaxedSettings(db: DrizzleDB): Promise<Record<string, boolean>> {
@@ -192,7 +215,10 @@ export function createWholeFoodsRouter(db: DrizzleDB) {
         return res.status(400).json({ error: "charge_ids must be an array of transaction ids" });
       }
       const byId = new Map((await readStoredOrders(db)).map(o => [o.orderId, o]));
-      for (const o of incoming) {
+      // Orders whose charge was already saved are ignored.
+      const done = new Set((await readDoneOrders(db)).map(d => d.orderId));
+      const fresh = incoming.filter(o => !done.has(o.orderId));
+      for (const o of fresh) {
         // A complete read never gives way to a collapsed one.
         const old = byId.get(o.orderId);
         if (!old || o.complete || !old.complete) byId.set(o.orderId, o);
@@ -206,7 +232,7 @@ export function createWholeFoodsRouter(db: DrizzleDB) {
           transaction: chargeView(charge),
         })),
         unmatched_orders: orders.filter(o => o.complete).length - pairs.length,
-        incomplete_orders: incoming.filter(o => !o.complete).length,
+        incomplete_orders: fresh.filter(o => !o.complete).length,
       });
     } catch (err) {
       console.error("[wholefoods/match]", err);
@@ -283,15 +309,20 @@ export function createWholeFoodsRouter(db: DrizzleDB) {
   });
 
   // POST /api/imports/wholefoods/done  Body: { order_ids: string[] }
-  // Forgets orders whose charge the user split.
+  // Forgets orders whose charge the user saved, split or in one category,
+  // and remembers their ids so a later scrape doesn't bring them back.
   router.post("/done", async (req, res) => {
     try {
       const { order_ids } = req.body as { order_ids?: unknown };
-      if (!Array.isArray(order_ids) || order_ids.length > MAX_STORED_ORDERS || order_ids.some(id => typeof id !== "string")) {
+      if (!Array.isArray(order_ids) || order_ids.length > MAX_STORED_ORDERS || order_ids.some(id => typeof id !== "string" || !ORDER_ID_RE.test(id))) {
         return res.status(400).json({ error: "order_ids must be an array of order ids" });
       }
       const done = new Set(order_ids as string[]);
-      await writeStoredOrders(db, (await readStoredOrders(db)).filter(o => !done.has(o.orderId)));
+      const stored = await readStoredOrders(db);
+      const dates = new Map(stored.map(o => [o.orderId, o.date]));
+      const remembered = (await readDoneOrders(db)).filter(d => !done.has(d.orderId));
+      await writeDoneOrders(db, [...remembered, ...[...done].map(orderId => ({ orderId, date: dates.get(orderId) ?? todayIso() }))]);
+      await writeStoredOrders(db, stored.filter(o => !done.has(o.orderId)));
       res.json({ ok: true });
     } catch (err) {
       console.error("[wholefoods/done]", err);

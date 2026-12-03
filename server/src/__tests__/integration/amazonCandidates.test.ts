@@ -69,7 +69,7 @@ describe("isRawAmazonDescriptor", () => {
 describe("isAmazonCharge", () => {
   it.each(["Amazon", "AMAZON MKTPL*2K4LN", "Amzn Digital", "amazon prime"])(
     "treats %s as an Amazon charge", (d) => expect(isAmazonCharge(d)).toBe(true));
-  it.each(["Echo Dot (+2 more)", "Whole Foods", "STARBUCKS*1234", ""])(
+  it.each(["Echo Dot (+2 more)", "Whole Foods", "Whole Foods: Amazon Grocery Bananas and Milk", "STARBUCKS*1234", ""])(
     "does not treat %s as an Amazon charge", (d) => expect(isAmazonCharge(d)).toBe(false));
 });
 

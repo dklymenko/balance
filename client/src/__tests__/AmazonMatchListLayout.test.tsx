@@ -82,29 +82,55 @@ describe("WholeFoodsSplitRow layout", () => {
   };
   const proposal = { parts: [{ categoryId: 7, amountCents: 1489, subtotalCents: 1489, itemCount: 2 }], itemsCents: 1489, bagFeeCents: 0, taxCents: 0, taxSpread: "none" as const, unknown_tax_category_ids: [] };
 
-  function renderRow() {
-    render(<WholeFoodsSplitRow match={match} categories={CATEGORIES} itemCategories={[7, 7]} proposal={proposal}
-      selected onToggle={vi.fn()} onItemCategory={vi.fn()} />);
+  function renderRow(category: number | null = 7, itemCategories: (number | null)[] = [7, 7]) {
+    render(<WholeFoodsSplitRow match={match} categories={CATEGORIES} category={category} onCategory={vi.fn()} suggestions={[7, 1]}
+      itemCategories={itemCategories} proposal={proposal} selected onToggle={vi.fn()} onItemCategory={vi.fn()} />);
     return screen.getByTestId("wholefoods-31");
   }
 
-  it("keeps the order on one line and each item on one line from 1024px", async () => {
+  it("keeps the order on one line with its picker in the pickers' column, and each item on one line from 1024px", async () => {
     useWindowWidth(1440);
     const row = renderRow();
     const line = row.firstElementChild as HTMLElement;
-    expect(within(line).getByText(/Split Whole Foods order/)).toBeInTheDocument();
-    await userEvent.click(within(line).getByRole("button", { name: /One category: Groceries/ }));
-    const items = within(row).getAllByRole("listitem").filter((li) => li.closest('[aria-label="Items"]'));
+    expect(within(line).getByText("Whole Foods order (2 items)")).toBeInTheDocument();
+    expect(within(line).getByText("One category: Groceries")).toBeInTheDocument();
+    const picker = within(line).getByRole("combobox", { name: "Category for $14.89 charge from Nov 26" });
+    expect(picker).toHaveTextContent("Groceries");
+    expect(picker.className).toContain("xl:w-64");
+    // The items stay closed until asked for.
+    expect(within(row).queryByRole("list", { name: "Items" })).toBeNull();
+    const toggle = within(line).getByRole("button", { name: "Split by item" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const items = within(within(row).getByRole("list", { name: "Items" })).getAllByRole("listitem");
     expect(items).toHaveLength(2);
     for (const li of items) expect(li.className).not.toMatch(/flex-wrap/);
     expect(within(items[0]).getByRole("combobox", { name: "Category for Organic Heirloom Tomatoes" })).toBeInTheDocument();
   });
 
-  it("puts the split toggle under the order below 1024px", () => {
+  it("offers suggestion chips on the order's line while it has no category", () => {
+    useWindowWidth(1440);
+    const row = renderRow(null, [null, null]);
+    const line = row.firstElementChild as HTMLElement;
+    expect(within(line).getByLabelText("Suggested categories")).toHaveTextContent("GroceriesShopping");
+    expect(within(line).queryByText(/One category/)).toBeNull();
+  });
+
+  it("says how many categories a split order has", () => {
+    useWindowWidth(1440);
+    const row = renderRow(7, [1, 7]);
+    expect(within(row.firstElementChild as HTMLElement).getByText("Split into 2 categories")).toBeInTheDocument();
+  });
+
+  it("puts the picker and the split toggle under the order below 1024px", () => {
     useWindowWidth(900);
     const row = renderRow();
     const line = row.firstElementChild as HTMLElement;
-    expect(within(line).queryByRole("button", { name: /One category/ })).toBeNull();
-    expect(within(row).getByRole("button", { name: /One category: Groceries/ })).toBeInTheDocument();
+    expect(within(line).queryByRole("combobox")).toBeNull();
+    expect(within(line).queryByRole("button", { name: "Split by item" })).toBeNull();
+    expect(within(row).getByRole("combobox", { name: "Category for $14.89 charge from Nov 26" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Split by item" })).toBeInTheDocument();
+    expect(within(row).getByText("One category: Groceries")).toBeInTheDocument();
   });
 });
