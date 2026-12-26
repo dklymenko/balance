@@ -26,7 +26,7 @@
   "packages/core/src/merchant.ts": "7ae03c73f8e71e2bbe698fb4671313657b40bf444948f606273e6ba5c91c55c1",
   "packages/core/src/split.ts": "1d7afe4e025d933e602c501ec83dd8be01547c0b6165dfafd1d3f3179c76b503",
   "packages/core/src/syncTypes.ts": "5acfc8bf855e8e9161b2c3f8e392db49b6714018e3b0ceb7d4b9b4cca57bbb7f",
-  "packages/core/src/transferMatch.ts": "887e2035552e13b431b554f53d1c615058efaaaee185a32c299da793ff225417",
+  "packages/core/src/transferMatch.ts": "d8108f8f652c8f3329ad718953fbd35accd78aa305073188eeeb906d16609f8a",
   "packages/sync-client/src/api.ts": "a47d3da8a8a95a95189eba06cc3f62a547a802add529ee6834ac68a019295e76",
   "packages/sync-client/src/apply.ts": "37d1f0af4954f845dfdcc9e14bb7d97c990476156e0354588b99735694a64f66",
   "packages/sync-client/src/archive.ts": "ed6716906149b24a4933d9eb2a69d3b5bbca7b0899d1befa3f110bf14ddbc41f",

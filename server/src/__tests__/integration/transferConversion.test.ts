@@ -232,8 +232,8 @@ it("proposes and links matching posted and pending bank payments from the full l
   const { app, checking, card, imported } = await setup();
   const h = request(app);
   const fields = { amount_fx: 5820, amount_usd: 5820, date: "2026-12-24" };
-  const debit = await imported({ ...fields, account_id: checking, description: "Online Banking payment to CRD 2" });
-  const credit = await imported({ ...fields, account_id: card, type: "credit", description: "PENDING PAYMENT", pending: true });
+  const debit = await imported({ ...fields, account_id: checking, description: "Online Banking payment to CRD 2", possible_duplicate_of: "manual-out" });
+  const credit = await imported({ ...fields, account_id: card, type: "credit", description: "PENDING PAYMENT", pending: true, possible_duplicate_of: "manual-in" });
   const list = await h.get("/api/transactions");
   expect(list.body.rows).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: debit.id, transfer_suggestion: expect.objectContaining({ counterpart_transaction_id: credit.id }) }),

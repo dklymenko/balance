@@ -108,8 +108,9 @@ describe("learned transfer directions", () => {
 
   it("prefers a payment on both sides over a same-day refund of the same amount", () => {
     const debit = row({ description: "Online Banking payment to CRD 2", amount_fx: 5820 });
+    const manual = row({ type: "credit", account_id: 2, description: "Card payment", amount_fx: 5820, imported: false });
     const refund = row({ type: "credit", account_id: 3, description: "Refund", amount_fx: 5820 });
     const payment = row({ type: "credit", account_id: 2, description: "PENDING PAYMENT", amount_fx: 5820 });
-    expect(pairs([debit, refund, payment])).toEqual([[debit.id, payment.id]]);
+    expect(pairs([debit, manual, refund, payment])).toEqual([[debit.id, payment.id]]);
   });
 });

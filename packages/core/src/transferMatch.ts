@@ -154,7 +154,12 @@ export function findTransferMatches(rows: readonly TransferMatchRow[], opts: Tra
       // same-amount refund. A familiar route outweighs small posting delays.
       const keywords = Number(looksLikeTransfer(d.description, c.account_name)) +
         Number(looksLikeTransfer(c.description, d.account_name));
-      candidates.push({ debit_id: d.id, credit_id: c.id, days, score: windowDays + 1 - days + keywords * TRANSFER_KEYWORD_BONUS + (learned ? windowDays + 1 : 0) });
+      // Break otherwise identical ties in favor of two bank rows rather
+      // than pairing one with an older manual copy flagged as a duplicate.
+      const bankPair = d.imported && c.imported ? 0.5 : 0;
+      const score = windowDays + 1 - days + keywords * TRANSFER_KEYWORD_BONUS +
+        (learned ? windowDays + 1 : 0) + bankPair;
+      candidates.push({ debit_id: d.id, credit_id: c.id, days, score });
     }
   }
   candidates.sort((a, b) => b.score - a.score || a.days - b.days || a.debit_id - b.debit_id || a.credit_id - b.credit_id);

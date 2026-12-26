@@ -12,16 +12,18 @@ import type { PushOp } from "@balance/core";
 // engine will push. Runs on the same better-sqlite3 connection, so the
 // outbox row commits atomically with the mutation it describes.
 //
-// Transfers surface as two plain transaction upserts (each leg carries its
-// group id + direction) -- the server's push handler accepts either shape.
+// New transfers surface as two ordinary upserts. Conversions and their
+// undo instead have a single pair operation, including for bank rows.
 
 export interface LedgerChange {
   entity: "account" | "category" | "tag" | "transaction" | "account_adjustment";
   entityUuid: string;
+  transfer?: import("@balance/core").TransferConvertOp | import("@balance/core").TransferUndoOp;
   op: "upsert" | "delete";
 }
 
 export function buildOpsForChange(db: DB, change: LedgerChange): PushOp[] {
+  if (change.transfer) return [change.transfer];
   if (change.op === "delete") {
     return [deleteEntityOp(change.entity, change.entityUuid)];
   }
