@@ -86,6 +86,15 @@ describe("Categories rename", () => {
     return fetchMock;
   }
 
+  it("changes report inclusion independently of the category kind and name", async () => {
+    const fetchMock = stub(() => ({ ok: true, status: 200, json: async () => ({}) }));
+    render(<Categories />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Exclude Food from reports" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/categories/1", expect.objectContaining({
+      method: "PATCH", body: JSON.stringify({ exclude_from_reports: true }),
+    })));
+  });
+
   it("renames a top-level category through PATCH", async () => {
     const fetchMock = stub(() => ({ ok: true, status: 200, json: async () => ({}) }));
     render(<Categories />);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findTransferMatches, looksLikeTransfer, transferPairKey, type TransferMatchRow } from "../src/index.js";
+import { predictTransferDirections, findTransferMatches, looksLikeTransfer, transferPairKey, type TransferMatchRow } from "../src/index.js";
 
 let nextId = 1;
 const row = (over: Partial<TransferMatchRow>): TransferMatchRow => ({
@@ -73,5 +73,43 @@ describe("transfer matching", () => {
     const d = row({});
     const c = row({ account_id: 2, type: "credit" });
     expect(pairs([d, c], { dismissed: new Set([transferPairKey(c.id, d.id)]) })).toEqual([]);
+  });
+});
+
+describe("learned transfer directions", () => {
+  const pair = (group: string, from: number, to: number, description = "Chase autopay") => [
+    { transfer_group_id: group, transfer_direction: "out" as const, account_id: from, description },
+    { transfer_group_id: group, transfer_direction: "in" as const, account_id: to, description: "Payment received" },
+  ];
+
+  it("learns separate incoming and outgoing routes and ranks only valid matches", () => {
+    const history = [
+      ...pair("a", 1, 2), ...pair("b", 1, 2),
+      ...pair("c", 2, 3, "Amazon Mktplace"), ...pair("d", 2, 3, "Amazon Mktplace"),
+    ];
+    const payment = row({ description: "Chase autopay 53670" });
+    const alternate = row({ account_id: 3, type: "credit", description: "Payment" });
+    const card = row({ account_id: 2, type: "credit", date: "2026-11-12", description: "Payment received" });
+    const amazon = row({ account_id: 2, description: "AMAZON MKTPLACE *1043" });
+    const coffee = row({ account_id: 2, description: "Coffee" });
+    const directions = predictTransferDirections(history, [payment, alternate, card, amazon, coffee]);
+    expect(directions).toEqual(new Map([[payment.id, 2], [alternate.id, 2], [card.id, 1], [amazon.id, 3]]));
+    expect(pairs([payment, alternate, card], { directions })).toEqual([[payment.id, card.id]]);
+    expect(pairs([payment, { ...card, amount_fx: 1 }], { directions })).toEqual([]);
+    expect(pairs([payment, card], { directions, dismissed: new Set([transferPairKey(card.id, payment.id)]) })).toEqual([]);
+  });
+
+  it("ignores incomplete, sparse or conflicting evidence", () => {
+    const rows = [row({ description: "Chase autopay" })];
+    const one = pair("a", 1, 2);
+    expect(predictTransferDirections([...one, pair("b", 1, 2)[0]], rows).size).toBe(0);
+    expect(predictTransferDirections([...one, ...pair("b", 1, 2), ...pair("c", 1, 3)], rows).size).toBe(0);
+  });
+
+  it("prefers a payment on both sides over a same-day refund of the same amount", () => {
+    const debit = row({ description: "Online Banking payment to CRD 2", amount_fx: 5820 });
+    const refund = row({ type: "credit", account_id: 3, description: "Refund", amount_fx: 5820 });
+    const payment = row({ type: "credit", account_id: 2, description: "PENDING PAYMENT", amount_fx: 5820 });
+    expect(pairs([debit, refund, payment])).toEqual([[debit.id, payment.id]]);
   });
 });

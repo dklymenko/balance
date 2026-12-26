@@ -39,6 +39,7 @@ export interface TransactionFilterPanelProps {
   amountMin: string; setAmountMin: (v: string) => void;
   amountExact: string; setAmountExact: (v: string) => void;
   amountMax: string; setAmountMax: (v: string) => void;
+  excluded: boolean; setExcluded: (v: boolean) => void;
   recent: boolean; setRecent: (v: boolean) => void;
   // Bank import review (rows Balance Cloud imported that await review).
   reviewOnly?: boolean; setReviewOnly?: (v: boolean) => void;
@@ -167,6 +168,12 @@ export default function TransactionFilterPanel(p: TransactionFilterPanelProps) {
           </CheckRow>
         </Section>
       )}
+
+      <Section title="Reports">
+        <CheckRow checked={p.excluded} onClick={() => p.setExcluded(!p.excluded)}>
+          Excluded from reports
+        </CheckRow>
+      </Section>
 
       {/* Recently added -- advanced only */}
       {p.advanced && (

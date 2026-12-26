@@ -167,3 +167,46 @@ describe("spend-by-category drill-down transactions", () => {
     expect((await request(app).get("/api/reports/spend-by-category/transactions?category_ids=x")).status).toBe(400);
   });
 });
+
+describe("category exclusions", () => {
+  it("filters historical rows and just the excluded portion of mixed splits, without changing the ledger", async () => {
+    const { app } = await makeApp();
+    const api = request(app);
+    const accId = (await api.post("/api/accounts").send(ACCOUNT)).body.id;
+    const parent = (await api.post("/api/categories").send({ name: "Refundable" })).body.id;
+    const child = (await api.post("/api/categories").send({ name: "Work", parent_id: parent })).body.id;
+    const other = (await api.post("/api/categories").send({ name: "Other" })).body.id;
+    const debit = tx(accId, { amount_fx: 100, amount_usd: 100, category_id: child });
+    const direct = (await api.post("/api/transactions").send(debit)).body.id;
+    const split = (await api.post("/api/transactions").send(debit)).body.id;
+    await api.patch(`/api/transactions/${split}`).send({
+      ...debit, category_id: null, splits: [{ category_id: child, amount: 60 }, { category_id: other, amount: 40 }],
+    }).expect(200);
+    await api.post("/api/transactions").send({ ...debit, category_id: null });
+    await api.post("/api/transactions").send({ ...debit, category_id: other, exclude_from_reports: true });
+    await api.patch(`/api/categories/${parent}`).send({ exclude_from_reports: "false" }).expect(400);
+    await api.patch(`/api/categories/${parent}`).send({ exclude_from_reports: true }).expect(200);
+    await api.patch(`/api/categories/${parent}`).send({ name: "Reimbursed" }).expect(200);
+    const report = async (path: string) => (await api.get("/api/reports/" + path).expect(200)).body;
+    expect(await report("spend-by-category")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ category_id: null, total_usd: 100 }),
+      expect.objectContaining({ category_id: other, total_usd: 40 }),
+    ]));
+    expect(await report("spend-by-category/transactions?category_ids=" + child)).toEqual([]);
+    expect(await report("spend-over-time")).toEqual([{ period: "2025-03", total_usd: 140 }]);
+    expect(await report("spend-by-day")).toEqual([{ date: "2025-03-10", total_usd: 140 }]);
+    expect(await report("income-spend-savings")).toEqual([{ period: "2025-03", income: 0, spend: 140, savings: -140 }]);
+    const filtered = async () => (await api.get("/api/transactions?excluded=true").expect(200)).body.rows;
+    expect(await filtered()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: direct, exclude_from_reports: false }),
+      expect.objectContaining({ id: split, exclude_from_reports: false }),
+      expect.objectContaining({ exclude_from_reports: true }),
+    ]));
+    expect(await filtered()).toHaveLength(3);
+    await api.patch(`/api/categories/${parent}`).send({ exclude_from_reports: false }).expect(200);
+    expect(await filtered()).toHaveLength(1);
+    expect(await report("spend-over-time")).toEqual([{ period: "2025-03", total_usd: 300 }]);
+    await api.patch(`/api/accounts/${accId}`).send({ exclude_from_reports: true }).expect(200);
+    expect(await filtered()).toHaveLength(4);
+  });
+});

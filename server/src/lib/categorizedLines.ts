@@ -1,4 +1,5 @@
 import { eq, inArray, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import type { DrizzleDB } from "../db/types.js";
 import { categories, transactions, transactionSplits } from "../db/schema.js";
 
 // Categorized lines (ported from Balance Cloud's lib/categorizedLines.ts so
@@ -20,6 +21,23 @@ export const splitsJoin = () => eq(transactionSplits.transaction_id, transaction
 export const lineCategoryId = () => sql<number | null>`(CASE WHEN ${transactionSplits.id} IS NULL THEN ${transactions.category_id} ELSE ${transactionSplits.category_id} END)`;
 export const lineAmountUsd = () => sql<number>`(CASE WHEN ${transactionSplits.id} IS NULL THEN ${transactions.amount_usd} ELSE ${transactionSplits.amount_usd} END)`;
 export const lineIsSplit = () => sql<boolean>`(${transactionSplits.id} IS NOT NULL)`;
+
+// Resolve the two-level tree on read. Changing or reparenting a category
+// affects historical reports without editing any transactions.
+export function excludedCategoryIds(db: DrizzleDB) {
+  const excluded = db.select({ id: categories.id }).from(categories)
+    .where(eq(categories.exclude_from_reports, true));
+  return db.select({ id: categories.id }).from(categories)
+    .where(or(
+      eq(categories.exclude_from_reports, true),
+      inArray(categories.parent_id, excluded),
+    ));
+}
+
+// A NULL category is uncategorized and still counts, even if other
+// categories have been excluded.
+export const reportableLine = (db: DrizzleDB) =>
+  sql`${inArray(lineCategoryId(), excludedCategoryIds(db))} IS NOT TRUE`;
 
 // Transaction-level predicates (no join needed) for list filters.
 export const isSplitTx = () =>

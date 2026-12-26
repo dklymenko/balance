@@ -94,6 +94,7 @@ export const categories = sqliteTable("categories", {
     onDelete: "set null",
   }),
   kind: text("kind").$type<CategoryKind>().notNull().default("expense"),
+  exclude_from_reports: integer("exclude_from_reports", { mode: "boolean" }).notNull().default(false),
   created_at: text("created_at").notNull().default(isoNow()),
 }, (table) => [unique("categories_uuid_unique").on(table.uuid)]);
 
@@ -135,6 +136,7 @@ export const transactions = sqliteTable("transactions", {
   // the source and destination legs must not be inferred from row order. Null
   // on legacy lone legs; such rows contribute 0 to the balance.
   transfer_direction: text("transfer_direction").$type<TransferDirection>(),
+  transfer_created_by_convert: integer("transfer_created_by_convert", { mode: "boolean" }).notNull().default(false),
 
   // When true, omitted from all reports but still in the ledger and balances.
   exclude_from_reports: integer("exclude_from_reports", { mode: "boolean" }).notNull().default(false),

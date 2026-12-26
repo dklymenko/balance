@@ -135,6 +135,7 @@ export interface ArchiveCategory {
   uuid?: string;
   name: string;
   parent_id: number | null;
+  exclude_from_reports?: boolean;
   kind: string;
   created_at?: string;
 }
@@ -291,6 +292,7 @@ export function validateArchive(raw: unknown): BalanceArchive {
       id: c.id,
       uuid: optUuid(c.uuid, "categories.uuid"),
       name: c.name,
+      exclude_from_reports: c.exclude_from_reports === true,
       parent_id: c.parent_id == null ? null : (c.parent_id as number),
       kind,
       ...(isStr(c.created_at) ? { created_at: c.created_at } : {}),

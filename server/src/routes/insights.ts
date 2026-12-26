@@ -1,8 +1,8 @@
 import { Router } from "express";
-import { and, eq, gte, notInArray } from "drizzle-orm";
+import { and, eq, gte, sql, notInArray } from "drizzle-orm";
 import type { DrizzleDB } from "../db/types.js";
 import { transactions, categories, accounts } from "../db/schema.js";
-import { leadCategoryName } from "../lib/categorizedLines.js";
+import { excludedCategoryIds, inCategories, leadCategoryName } from "../lib/categorizedLines.js";
 import { fromCents } from "../lib/finance.js";
 import { normalizeMerchant } from "../lib/autoCategorize.js";
 
@@ -96,6 +96,7 @@ export function createInsightsRouter(db: DrizzleDB) {
         .leftJoin(categories, eq(transactions.category_id, categories.id))
         .where(and(eq(transactions.type, "debit"),
           eq(transactions.exclude_from_reports, false),
+          sql`${inCategories(excludedCategoryIds(db))} IS NOT TRUE`,
           notInArray(
             transactions.account_id,
             db.select({ id: accounts.id }).from(accounts)

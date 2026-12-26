@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, gte, inArray, lte, ne, or, sql } from "drizzle-orm";
-import { findTransferMatches, transferPairKey, TRANSFER_MATCH_WINDOW_DAYS, type TransferMatchRow } from "@balance/core";
+import { findTransferMatches, predictTransferDirections, transferPairKey, TRANSFER_MATCH_WINDOW_DAYS, type TransferMatchRow } from "@balance/core";
 import {
   accounts, categories, transactions, transactionTags, transferMatchDismissals, type TransactionType,
 } from "../db/schema.js";
@@ -46,15 +46,15 @@ async function loadRow(db: DrizzleDB, id: number): Promise<Row | undefined> {
 }
 
 async function accountOf(db: DrizzleDB, id: number) {
-  const [a] = await db.select({ id: accounts.id, name: accounts.name, base_currency: accounts.base_currency, exchange_rate: accounts.exchange_rate })
+  const [a] = await db.select({ id: accounts.id, uuid: accounts.uuid, name: accounts.name, base_currency: accounts.base_currency, exchange_rate: accounts.exchange_rate })
     .from(accounts).where(eq(accounts.id, id));
   return a;
 }
 
-async function assertConvertible(db: DrizzleDB, row: Row, which: string): Promise<void> {
+async function assertConvertible(db: DrizzleDB, row: Row, which: string, linking: boolean): Promise<void> {
   if (row.type === "transfer") fail(`${which} is already a transfer.`, "already_transfer");
   if ((await splitPartsFor(db, row.id)).length) fail(`${which} is split; remove the split first.`, "split");
-  if (row.pending) fail(`${which} is still pending at the bank; convert it once it posts.`, "pending");
+  if (row.pending && !linking) fail(`${which} is still pending at the bank; convert it once it posts.`, "pending");
 }
 
 // The fields that make an ordinary row one leg of a transfer: no category,
@@ -77,9 +77,19 @@ export function ordinaryLegFields(leg: Pick<Row, "transfer_direction">) {
   };
 }
 
-function finish(db: DrizzleDB, legs: Row[]): Row[] {
+function finish(db: DrizzleDB, legs: Row[], createAccountUuid: string | null = null): Row[] {
   recomputeAccounts(db, legs.map((l) => l.account_id));
-  for (const leg of legs) recordChange({ entity: "transaction", entityUuid: leg.uuid, op: "upsert" });
+  const [source, counterpart] = legs;
+  // Publish the conversion once, before sorting the response by direction.
+  recordChange({
+    entity: "transaction", entityUuid: source.uuid, op: "upsert",
+    transfer: {
+      op_id: randomUUID(), type: "transfer_convert", uuid: source.uuid,
+      transfer_group_id: source.transfer_group_id!, counterpart_uuid: counterpart.uuid,
+      create_account_uuid: createAccountUuid, amount_fx: source.amount_fx,
+      source_type: source.transfer_direction === "out" ? "debit" : "credit",
+    },
+  });
   return [legs.find((l) => l.transfer_direction === "out")!, legs.find((l) => l.transfer_direction === "in")!];
 }
 
@@ -92,7 +102,7 @@ export async function convertToTransfer(db: DrizzleDB, id: number, input: Conver
   return runTransaction(db, async (tx) => {
     const row = await loadRow(tx, id);
     if (!row) throw httpError(404, "Transaction not found");
-    await assertConvertible(tx, row, "This transaction");
+    await assertConvertible(tx, row, "This transaction", linking);
     const account = await accountOf(tx, row.account_id);
     if (!account) fail("account not found", "account_not_found");
 
@@ -104,7 +114,7 @@ export async function convertToTransfer(db: DrizzleDB, id: number, input: Conver
         fail("The other transaction is not in the chosen account.", "account_mismatch");
       }
       if (other.account_id === row.account_id) fail("Both sides of a transfer can't be in the same account.", "same_account");
-      await assertConvertible(tx, other, "The other transaction");
+      await assertConvertible(tx, other, "The other transaction", linking);
       if (other.type === row.type) fail("A transfer links money out of one account with money into another: pick a transaction in the opposite direction.", "direction_mismatch");
       const otherAccount = (await accountOf(tx, other.account_id))!;
       if (other.amount_fx !== row.amount_fx || otherAccount.base_currency !== account!.base_currency) {
@@ -143,7 +153,7 @@ export async function convertToTransfer(db: DrizzleDB, id: number, input: Conver
     const tagIds = (await tx.select({ tag_id: transactionTags.tag_id }).from(transactionTags)
       .where(eq(transactionTags.transaction_id, row.id))).map((t) => t.tag_id);
     if (tagIds.length) await tx.insert(transactionTags).values(tagIds.map((tag_id) => ({ transaction_id: created.id, tag_id })));
-    return finish(tx, [updated, created]);
+    return finish(tx, [updated, created], counterpart.uuid);
   });
 }
 
@@ -170,9 +180,11 @@ export async function convertFromTransfer(db: DrizzleDB, id: number, categoryId:
       throw httpError(409, "Linked transfer is incomplete and cannot be converted safely");
     }
     const fields = ordinaryLegFields(row);
+    let categoryUuid: string | null = null;
     if (categoryId != null) {
-      const [cat] = await tx.select({ name: categories.name, kind: categories.kind }).from(categories).where(eq(categories.id, categoryId));
+      const [cat] = await tx.select({ uuid: categories.uuid, name: categories.name, kind: categories.kind }).from(categories).where(eq(categories.id, categoryId));
       if (!cat) fail("category not found", "category_not_found");
+      categoryUuid = cat!.uuid;
       if (cat!.kind === "income" && fields.type === "debit") {
         fail(`Category "${cat!.name}" is an income category and can only be used on credit (money-in) transactions.`, "income_category");
       }
@@ -183,16 +195,20 @@ export async function convertFromTransfer(db: DrizzleDB, id: number, categoryId:
       category_id: categoryId, category_source: categoryId != null ? "user" : null,
       needs_review: false, // a person just decided what this row is
     }).where(eq(transactions.id, row.id)).returning();
-    recordChange({ entity: "transaction", entityUuid: updated.uuid, op: "upsert" });
 
     let counterpart: Row | null = null;
     if (other.transfer_created_by_convert && other.external_id == null) {
       await tx.delete(transactions).where(eq(transactions.id, other.id));
-      recordChange({ entity: "transaction", entityUuid: other.uuid, op: "delete" });
     } else {
       [counterpart] = await tx.update(transactions).set(ordinaryLegFields(other)).where(eq(transactions.id, other.id)).returning();
-      recordChange({ entity: "transaction", entityUuid: other.uuid, op: "upsert" });
     }
+    recordChange({
+      entity: "transaction", entityUuid: row.uuid, op: "upsert",
+      transfer: {
+        op_id: randomUUID(), type: "transfer_undo", uuid: row.uuid,
+        transfer_group_id: row.transfer_group_id!, category_uuid: categoryUuid,
+      },
+    });
     recomputeAccounts(tx, [row.account_id, other.account_id]);
     if (categoryId != null) markCategorizationDirty(tx, 1);
     return { transaction: updated, counterpart };
@@ -231,14 +247,14 @@ function shiftDate(iso: string, days: number): string {
 // Transfer Matching for the given review rows: the best counterpart of each
 // (or none), never applied. The pool is every ordinary unsplit row with one
 // of those amounts near those dates, so a match is the same whichever page
-// the row is on. Core's rules need at least one imported side, so a
-// Standalone Desktop (no bank import) gets no suggestions.
+// the row is on.
 export async function transferSuggestionsFor(
   db: DrizzleDB,
   rows: readonly { id: number; date: string; amount_fx: number }[],
-): Promise<Map<number, TransferSuggestion>> {
-  const out = new Map<number, TransferSuggestion>();
-  if (rows.length === 0) return out;
+) {
+  const matches = new Map<number, TransferSuggestion>();
+  const directions = new Map<number, number>();
+  if (rows.length === 0) return { matches, directions };
   const dates = rows.map((r) => r.date).sort();
   const pool = await db.select({
     id: transactions.id, account_id: transactions.account_id, account_name: accounts.name,
@@ -254,7 +270,13 @@ export async function transferSuggestionsFor(
       lte(transactions.date, shiftDate(dates[dates.length - 1], TRANSFER_MATCH_WINDOW_DAYS)),
       sql`NOT ${isSplitTx()}`,
     ));
-  if (pool.length < 2) return out;
+  // Only posted, complete transfers teach the household's direction model.
+  const history = await db.select({
+    account_id: transactions.account_id, description: transactions.description,
+    transfer_group_id: transactions.transfer_group_id, transfer_direction: transactions.transfer_direction,
+  }).from(transactions).where(and(
+    eq(transactions.type, "transfer"), eq(transactions.pending, false),
+  ));
   const ids = pool.map((p) => p.id);
   const dismissed = new Set<string>();
   for (let i = 0; i < ids.length; i += 500) {
@@ -265,18 +287,24 @@ export async function transferSuggestionsFor(
     for (const d of found) dismissed.add(transferPairKey(d.a, d.b));
   }
   const matchRows: TransferMatchRow[] = pool.map((p) => ({ ...p, imported: !!p.imported, split: false }));
-  const matches = findTransferMatches(matchRows, { dismissed });
+  const learned = predictTransferDirections(history, matchRows);
+  const pairs = findTransferMatches(matchRows, { dismissed, directions: learned });
   const byId = new Map(pool.map((p) => [p.id, p]));
   const wanted = new Set(rows.map((r) => r.id));
-  for (const m of matches) {
+  // A dismissal must not resurface as a prompt to create the other leg.
+  const declined = new Set([...dismissed].flatMap((key) => key.split(":").map(Number)));
+  for (const [id, account] of learned) {
+    if (wanted.has(id) && !declined.has(id)) directions.set(id, account);
+  }
+  for (const m of pairs) {
     for (const [self, other] of [[m.debit_id, m.credit_id], [m.credit_id, m.debit_id]]) {
       if (!wanted.has(self)) continue;
       const c = byId.get(other)!;
-      out.set(self, {
+      matches.set(self, {
         counterpart_transaction_id: c.id, counterpart_account_id: c.account_id, counterpart_account_name: c.account_name,
         date: c.date, amount_fx: c.amount_fx, description: c.description,
       });
     }
   }
-  return out;
+  return { matches, directions };
 }

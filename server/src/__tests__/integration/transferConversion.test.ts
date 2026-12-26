@@ -65,9 +65,11 @@ describe("convert to transfer", () => {
     expect(balance(checking)).toBe(-25_000);
     expect(balance(card)).toBe(25_000);
     expect(row(inLeg.id)!.transfer_created_by_convert).toBe(true);
-    // Both legs reach the sync hook.
-    expect(changes.filter((c) => c.op === "upsert").map((c) => c.entityUuid).sort())
-      .toEqual([row(out.id)!.uuid, row(inLeg.id)!.uuid].sort());
+    expect(changes).toMatchObject([{ transfer: {
+      type: "transfer_convert", uuid: row(out.id)!.uuid, counterpart_uuid: row(inLeg.id)!.uuid,
+      source_type: "debit", amount_fx: 25_000, transfer_group_id: out.transfer_group_id,
+      create_account_uuid: expect.any(String),
+    } }]);
   });
 
   it("converts an imported row's type but keeps its amount, date and account", async () => {
@@ -134,12 +136,19 @@ describe("convert to transfer", () => {
     expect([r3.status, r3.body.code]).toEqual([400, "amount_mismatch"]);
 
     const before = [balance(checking), balance(card)];
+    changes = [];
     const res = await request(app).post(`/api/transactions/${out.id}/convert-to-transfer`)
       .send({ counterpart_account_id: card, counterpart_transaction_id: inc.id });
     expect(res.status).toBe(200);
     expect(res.body.legs.map((l: { id: number; transfer_direction: string }) => [l.id, l.transfer_direction]))
       .toEqual([[out.id, "out"], [inc.id, "in"]]);
     expect(row(inc.id)!.date).toBe("2026-03-12");
+    expect(changes).toMatchObject([{ transfer: {
+      type: "transfer_convert", uuid: out.uuid, counterpart_uuid: inc.uuid, create_account_uuid: null,
+      source_type: "debit", amount_fx: 25_000, transfer_group_id: row(out.id)!.transfer_group_id,
+    } }]);
+    const singleDay = await request(app).get("/api/transactions?date_from=2026-03-12");
+    expect(singleDay.body.rows).toMatchObject([{ transfer_from: "Checking", transfer_to: "Visa Card" }]);
     expect([balance(checking), balance(card)]).toEqual(before);
   });
 });
@@ -156,7 +165,9 @@ describe("convert back", () => {
     expect(res.body.counterpart).toBeNull();
     expect(row(legs[1].id)).toBeUndefined();
     expect([balance(checking), balance(card)]).toEqual([-25_000, 0]);
-    expect(changes.map((c) => c.op).sort()).toEqual(["delete", "upsert"]);
+    expect(changes).toMatchObject([{ transfer: {
+      type: "transfer_undo", uuid: row(tx.id)!.uuid, transfer_group_id: legs[0].transfer_group_id, category_uuid: expect.any(String),
+    } }]);
   });
 
   it("returns a linked or imported leg to review instead of deleting it", async () => {
@@ -215,4 +226,35 @@ describe("transfer matching", () => {
     const list = await request(app).get("/api/transactions");
     expect(list.body.rows.every((r: { transfer_suggestion: unknown }) => r.transfer_suggestion === null)).toBe(true);
   });
+});
+
+it("proposes and links matching posted and pending bank payments from the full ledger", async () => {
+  const { app, checking, card, imported } = await setup();
+  const h = request(app);
+  const fields = { amount_fx: 5820, amount_usd: 5820, date: "2026-12-24" };
+  const debit = await imported({ ...fields, account_id: checking, description: "Online Banking payment to CRD 2" });
+  const credit = await imported({ ...fields, account_id: card, type: "credit", description: "PENDING PAYMENT", pending: true });
+  const list = await h.get("/api/transactions");
+  expect(list.body.rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: debit.id, transfer_suggestion: expect.objectContaining({ counterpart_transaction_id: credit.id }) }),
+    expect.objectContaining({ id: credit.id, transfer_suggestion: expect.objectContaining({ counterpart_transaction_id: debit.id }) }),
+  ]));
+  const linked = await h.post(`/api/transactions/${credit.id}/link-transfer`).send({ counterpart_transaction_id: debit.id });
+  expect(linked.status).toBe(200);
+  expect(linked.body.legs).toMatchObject([
+    { id: debit.id, transfer_direction: "out" }, { id: credit.id, transfer_direction: "in", pending: true },
+  ]);
+});
+
+it("suggests the usual account even before the other bank row arrives", async () => {
+  const { app, checking, card, imported } = await setup();
+  const h = request(app);
+  for (const amount of [100, 200]) {
+    const debit = await imported({ account_id: checking, description: "Chase autopay", amount_fx: amount, amount_usd: amount });
+    const res = await h.post(`/api/transactions/${debit.id}/convert-to-transfer`).send({ counterpart_account_id: card });
+    expect(res.status).toBe(200);
+  }
+  const next = await imported({ account_id: checking, description: "CHASE AUTOPAY 1234" });
+  const list = await h.get("/api/transactions?needs_review=1");
+  expect(list.body.rows).toMatchObject([{ id: next.id, type: "debit", suggested_transfer_account_id: card, transfer_suggestion: null }]);
 });

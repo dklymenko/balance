@@ -98,6 +98,7 @@ export const categories = sqliteTable("categories", {
     onDelete: "set null",
   }),
   kind: text("kind").$type<CategoryKind>().notNull().default("expense"),
+  exclude_from_reports: integer("exclude_from_reports", { mode: "boolean" }).notNull().default(false),
   created_at: text("created_at").notNull().default(isoNow()),
 }, (table) => [uniqueIndex("categories_uuid_unique").on(table.uuid)]);
 

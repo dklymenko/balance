@@ -14,7 +14,7 @@ import { categorizeWith, loadCategorizer, markCategorizationDirty, predictionVie
 import { recomputeAccounts, recomputeAccountBalance } from "../lib/recompute.js";
 import { recordChange } from "../lib/ledgerHooks.js";
 import { parsePositiveId, sendError } from "../lib/validation.js";
-import { inCategories, isSplitTx } from "../lib/categorizedLines.js";
+import { excludedCategoryIds, inCategories, isSplitTx } from "../lib/categorizedLines.js";
 import { isReviewRow, splitSuggestionsFor } from "../lib/splitSuggestion.js";
 import {
   convertFromTransfer, convertToTransfer, dismissTransferMatch, transferSuggestionsFor,
@@ -302,7 +302,10 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
     const legs = rows.filter((r) => r.type === "transfer");
     if (legs.length === 0) return rows;
 
-    const dates = [...new Set(legs.map((r) => r.date))];
+    // A bank payment may post on different days in the two accounts.
+    // Look up the group even when only one date is visible on this page.
+    const groups = [...new Set(legs.flatMap((r) => r.transfer_group_id ? [r.transfer_group_id] : []))];
+    const legacyDates = [...new Set(legs.filter((r) => !r.transfer_group_id).map((r) => r.date))];
     const candidates = await db
       .select({
         id: transactions.id,
@@ -315,7 +318,10 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
       })
       .from(transactions)
       .leftJoin(accounts, eq(transactions.account_id, accounts.id))
-      .where(and(eq(transactions.type, "transfer" as TransactionType), inArray(transactions.date, dates)));
+      .where(and(eq(transactions.type, "transfer" as TransactionType), or(
+        inArray(transactions.transfer_group_id, groups),
+        and(isNull(transactions.transfer_group_id), inArray(transactions.date, legacyDates)),
+      )));
 
     function partnerFor(leg: T) {
       if (leg.transfer_group_id) {
@@ -445,6 +451,16 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
 
       // Uncategorized only: no category, not split, and not a transfer
       // (transfers never carry a category).
+      // Include mixed splits if any line is excluded. Keep the transaction's
+      // own checkbox independent of inherited account and category settings.
+      if (q.excluded === "1" || q.excluded === "true") {
+        conds.push(or(
+          eq(transactions.exclude_from_reports, true),
+          inArray(transactions.account_id, db.select({ id: accounts.id }).from(accounts)
+            .where(eq(accounts.exclude_from_reports, true))),
+          inCategories(excludedCategoryIds(db)),
+        ));
+      }
       if (q.uncategorized === "1" || q.uncategorized === "true") {
         conds.push(isNull(transactions.category_id), ne(transactions.type, "transfer"), sql`NOT ${isSplitTx()}`);
       }
@@ -532,12 +548,13 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
       // Transfer Matching: review rows that look like one side of a transfer
       // carry the other side as transfer_suggestion (null otherwise). Never
       // applied: POST /:id/link-transfer links, /:id/dismiss-transfer dismisses.
-      const transferMatches = await transferSuggestionsFor(db, withSplits.filter(isReviewRow).slice(0, 1000));
+      const { matches: transferMatches, directions } = await transferSuggestionsFor(db, withSplits.filter(isReviewRow).slice(0, 1000));
       const withSuggestions = withSplits.map((r) => {
         const m = transferMatches.get(r.id);
         return {
           ...r,
           split_suggestion: suggestions.get(r.id) ?? null,
+          suggested_transfer_account_id: directions.get(r.id) ?? null,
           transfer_suggestion: m ? {
             counterpart_transaction_id: m.counterpart_transaction_id, counterpart_account_id: m.counterpart_account_id,
             counterpart_account_name: m.counterpart_account_name, date: m.date, amount: fromCents(m.amount_fx),

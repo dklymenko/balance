@@ -24,6 +24,7 @@ interface Props {
   onOtherIdChange: (id: number | null) => void;
   // The existing row to link, or null to create a new one.
   linkId: number | null;
+  onCheckingChange: (checking: boolean) => void;
   onLinkIdChange: (id: number | null) => void;
 }
 
@@ -35,7 +36,8 @@ function money(amount: number, currency: string): string {
   }
 }
 
-export default function TransferFields({ source, accounts, choices, otherId, onOtherIdChange, linkId, onLinkIdChange }: Props) {
+export default function TransferFields({ source, accounts, choices, otherId, onOtherIdChange, linkId, onLinkIdChange, onCheckingChange }: Props) {
+  const [lookupFailed, setLookupFailed] = useState(false);
   const [candidates, setCandidates] = useState<CounterpartCandidate[]>([]);
 
   const own = accounts.find((a) => a.id === source.account_id);
@@ -45,20 +47,23 @@ export default function TransferFields({ source, accounts, choices, otherId, onO
   const incoming = source.type === "credit";
 
   useEffect(() => {
+    setLookupFailed(false);
+    setCandidates([]);
+    onLinkIdChange(null);
     if (otherId == null || !sameCurrency) {
-      setCandidates([]);
-      onLinkIdChange(null);
+      onCheckingChange(false);
       return;
     }
+    onCheckingChange(true);
     let live = true;
     findCounterparts(source, otherId).then((found) => {
       if (!live) return;
+      onCheckingChange(false);
       setCandidates(found);
       onLinkIdChange(found[0]?.id ?? null);
     }).catch(() => {
       if (!live) return;
-      setCandidates([]);
-      onLinkIdChange(null);
+      setLookupFailed(true);
     });
     return () => { live = false; };
   }, [source, otherId, sameCurrency]); // eslint-disable-line react-hooks/exhaustive-deps -- onLinkIdChange is a state setter
@@ -92,6 +97,9 @@ export default function TransferFields({ source, accounts, choices, otherId, onO
         <span>{money(source.amount_fx, currency)} from {fromName} → {toName}</span>
       </p>
 
+      {lookupFailed && <p role="alert" className="text-sm text-destructive">
+        Couldn't check for existing transactions. Choose the account again to retry.
+      </p>}
       {candidates.length > 0 && (
         <fieldset className="space-y-2">
           <legend className="mb-1 text-sm font-medium">The other side</legend>

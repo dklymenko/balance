@@ -4,6 +4,7 @@
 // mutation, pull-to-refresh, background task); the engine only knows how to
 // run one sync safely.
 import { PUSH_BATCH_LIMIT, type PushOp } from "@balance/core";
+import { opEntityRef } from "./ops.js";
 import { syncConflicts } from "./schema.js";
 import type { DB } from "./types.js";
 import { SyncApi, SyncApiError } from "./api.js";
@@ -137,8 +138,8 @@ export class SyncEngine {
           this.db
             .insert(syncConflicts)
             .values({
-              entity: source ? opEntity(source.op) : "transaction",
-              entity_uuid: source ? opUuid(source.op) : "",
+              entity: source ? opEntityRef(source.op).entity : "transaction",
+              entity_uuid: source ? opEntityRef(source.op).entity_uuid : "",
               reason: result.conflict?.reason ?? "rejected",
               detail: JSON.stringify(result.conflict ?? {}),
             })
@@ -170,20 +171,4 @@ export class SyncEngine {
       if (!page.has_more) return;
     }
   }
-}
-
-function opEntity(op: PushOp): string {
-  return op.type === "upsert" || op.type === "delete"
-    ? op.entity
-    : op.type === "transfer_create"
-      ? "transaction"
-      : "account_adjustment";
-}
-
-function opUuid(op: PushOp): string {
-  return op.type === "upsert" || op.type === "delete"
-    ? op.uuid
-    : op.type === "transfer_create"
-      ? op.from_leg_uuid
-      : op.adjustment_uuid;
 }

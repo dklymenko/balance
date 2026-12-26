@@ -51,6 +51,7 @@ export interface AccountData {
 export interface CategoryData {
   name: string;
   parent_uuid: string | null;
+  exclude_from_reports?: boolean;
   kind: string;
   created_at: string;
 }
@@ -75,6 +76,9 @@ export interface TransactionData {
   type: TransactionType;
   transfer_group_id: string | null;
   transfer_direction: TransferDirection | null;
+  // Server-authored so Convert back can distinguish a synthetic leg from
+  // an existing transaction on every replica.
+  transfer_created_by_convert?: boolean;
   exclude_from_reports: boolean;
   // Tag links replicate as a replace-the-set list on the transaction (matching
   // PUT /api/tags/transaction/:txId semantics) — naturally LWW, no join-table
@@ -162,7 +166,29 @@ export interface AccountAdjustOp {
   reason: string;
 }
 
-export type PushOp = UpsertOp | DeleteOp | TransferCreateOp | AccountAdjustOp;
+// Conversions change a pair atomically. Plain device upserts deliberately
+// cannot change a bank-owned type. The server verifies the source and uses
+// its own balances, dates and directions, never a stale device copy.
+export interface TransferConvertOp {
+  op_id: string;
+  type: "transfer_convert";
+  uuid: string;
+  transfer_group_id: string;
+  counterpart_uuid: string;
+  create_account_uuid: string | null; // null links an existing counterpart
+  source_type: "debit" | "credit";
+  amount_fx: number;
+}
+
+export interface TransferUndoOp {
+  op_id: string;
+  type: "transfer_undo";
+  uuid: string;
+  transfer_group_id: string;
+  category_uuid: string | null;
+}
+
+export type PushOp = UpsertOp | DeleteOp | TransferCreateOp | TransferConvertOp | TransferUndoOp | AccountAdjustOp;
 
 export const PUSH_BATCH_LIMIT = 200;
 
@@ -307,6 +333,7 @@ export function validateEntityData(entity: SyncEntity, raw: unknown): Record<str
     if (typeof data.is_default !== "boolean" || typeof data.is_active !== "boolean" || typeof data.exclude_from_reports !== "boolean") fail("has invalid flags");
   } else if (entity === "category") {
     if (!validText(data.name, 200) || data.name.trim().length === 0 || !validUuid(data.parent_uuid, true) ||
+        (data.exclude_from_reports !== undefined && typeof data.exclude_from_reports !== "boolean") ||
         typeof data.kind !== "string" || !CATEGORY_KINDS.has(data.kind)) fail("is invalid");
   } else if (entity === "tag") {
     if (!validText(data.name, 200) || data.name.trim().length === 0) fail("has an invalid name");
@@ -333,6 +360,7 @@ export function validateEntityData(entity: SyncEntity, raw: unknown): Record<str
     // Bank-import fields are optional; validate only those present.
     if ((data.external_id !== undefined && !(data.external_id === null ||
           (validText(data.external_id, 200) && data.external_id.length > 0))) ||
+        (data.transfer_created_by_convert !== undefined && typeof data.transfer_created_by_convert !== "boolean") ||
         (data.pending !== undefined && typeof data.pending !== "boolean") ||
         (data.needs_review !== undefined && typeof data.needs_review !== "boolean") ||
         (data.possible_duplicate_of !== undefined && !validUuid(data.possible_duplicate_of, true))) {
