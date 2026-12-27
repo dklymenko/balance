@@ -18,6 +18,7 @@ export interface TransferSuggestion {
 
 // The bits of a transaction the convert flow needs.
 export interface ConvertSource {
+  pending?: boolean;
   id: number;
   account_id: number;
   account_name: string | null;
