@@ -105,3 +105,19 @@ describe("detectSubscriptions", () => {
     expect(subs).toEqual([]);
   });
 });
+
+it("estimates active AI, hosting and streaming plans without historical or one-off charges", () => {
+  const activity = (description: string, dates: string[], price = 1200) => dates.map((date) =>
+    ({ date, description, amount_usd: price, category_name: null }));
+  const subs = detectSubscriptions([
+    ...activity("Netflix", ["2026-10-10", "2026-11-10"]),
+    ...activity("Claude.ai", ["2026-10-20", "2026-11-20"], 2000),
+    ...activity("DigitalOcean", ["2025-11-28", "2026-11-28"], 12000),
+    ...activity("Spotify", ["2026-04-01", "2026-05-01", "2026-06-01"]),
+    ...activity("YouTube", ["2026-11-29"]),
+    ...activity("OpenAI", ["2026-11-10", "2026-12-10"]),
+  ], "2026-12-01");
+  expect(subs.map((s) => [s.description, s.cadence, s.monthly_usd])).toEqual([
+    ["Claude", "monthly", 20], ["Netflix", "monthly", 12], ["DigitalOcean", "yearly", 10],
+  ]);
+});

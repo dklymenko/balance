@@ -1,4 +1,3 @@
-import ServiceActivity, { type Service } from "./ServiceActivity";
 import { useEffect, useState } from "react";
 import { Repeat } from "lucide-react";
 
@@ -9,6 +8,7 @@ interface Subscription {
   monthly_usd: number;
   last_charge: string;
   charges: number;
+  cadence?: "monthly" | "yearly";
 }
 
 const USD = new Intl.NumberFormat("en-US", {
@@ -22,7 +22,6 @@ const USD = new Intl.NumberFormat("en-US", {
 // actually paying for every month?". Rendered as a report view inside the
 // Reports page (rail entry "subscriptions").
 export default function SubscriptionsReport() {
-  const [services, setServices] = useState<Service[]>([]);
   const [retry, setRetry] = useState(0);
   const [subs, setSubs] = useState<Subscription[]>([]);
   const [total, setTotal] = useState(0);
@@ -38,11 +37,9 @@ export default function SubscriptionsReport() {
         if (!r.ok) throw new Error(`Request failed (${r.status})`);
         return r.json();
       })
-      .then((d: { subscriptions?: Subscription[]; total_monthly_usd?: number; services?: Service[] }) => {
-        if (!Array.isArray(d.subscriptions) || typeof d.total_monthly_usd !== "number" ||
-            (d.services !== undefined && !Array.isArray(d.services))) throw new Error("Invalid subscriptions response");
+      .then((d: { subscriptions?: Subscription[]; total_monthly_usd?: number }) => {
+        if (!Array.isArray(d.subscriptions) || typeof d.total_monthly_usd !== "number") throw new Error("Invalid subscriptions response");
         if (controller.signal.aborted) return;
-        setServices(d.services ?? []);
         setSubs(d.subscriptions);
         setTotal(d.total_monthly_usd);
         setError(null);
@@ -55,7 +52,7 @@ export default function SubscriptionsReport() {
   return (
     <div className="max-w-2xl space-y-6">
       <p className="text-sm text-muted-foreground">
-        Keep one Streaming category and put the service name in each transaction description.
+        Active subscriptions estimated from recent recurring payments. Yearly plans are shown at their monthly cost.
       </p>
 
       {error ? (
@@ -66,9 +63,8 @@ export default function SubscriptionsReport() {
         <p className="text-sm text-muted-foreground">Looking for recurring charges…</p>
       ) : subs.length === 0 ? (
         <div className="rounded-lg border py-10 px-6 text-center text-sm text-muted-foreground">
-          No subscriptions detected yet. Monthly estimates need three regularly spaced posted charges
-          at a similar price. Excluded charges are hidden. Use the Streaming or Subscriptions category
-          to see individual services even before a monthly pattern emerges.
+          No subscriptions detected yet. Recognized services need two similar monthly or yearly payments.
+          Other merchants need three monthly payments.
         </div>
       ) : (
         <>
@@ -88,7 +84,7 @@ export default function SubscriptionsReport() {
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium">{s.description}</p>
                   <p className="truncate text-xs text-muted-foreground">
-                    {[s.category_name, `${s.charges} charges`, `last on ${s.last_charge}`]
+                    {[s.category_name, s.cadence === "yearly" ? "Yearly" : "Monthly", "last paid " + s.last_charge]
                       .filter(Boolean).join(" · ")}
                   </p>
                 </div>
@@ -100,7 +96,6 @@ export default function SubscriptionsReport() {
           </ul>
         </>
       )}
-      {!loading && !error && <ServiceActivity services={services} />}
     </div>
   );
 }

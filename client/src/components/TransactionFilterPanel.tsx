@@ -69,7 +69,7 @@ export default function TransactionFilterPanel(p: TransactionFilterPanelProps) {
     <div className="space-y-5">
       {/* Amount -- first, per request: min / exact / max */}
       <Section title="Amount (USD)">
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-1 gap-2 min-[380px]:grid-cols-3">
           <div className="space-y-1">
             <label className="text-xs text-muted-foreground">Min</label>
             <Input type="number" min="0" step="0.01" placeholder="0.00" disabled={exactActive}

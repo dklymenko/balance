@@ -211,7 +211,7 @@ export default function Accounts() {
           </button>
         </div>
       )}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-semibold tracking-tight">{t("nav.accounts")}</h1>
         <div className="flex items-center gap-1">
           <Button variant="ghost" size="sm" onClick={() => setEditMode((v) => !v)}>
