@@ -149,14 +149,14 @@ export default function CategorizationQuality() {
             <p className="text-sm text-destructive">Last error: {q.last_error}</p>
           )}
 
-          <div className="rounded-lg border overflow-x-auto">
+          <div className="min-w-0 rounded-lg border">
             <Table className="max-sm:[&_td]:px-2 max-sm:[&_th]:px-2 max-sm:[&_th]:text-xs">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Source</TableHead>
-                  <TableHead className="text-right">Categorized automatically</TableHead>
-                  <TableHead className="text-right">Correct when applied</TableHead>
-                  <TableHead className="text-right">Found</TableHead>
+                  <TableHead className="px-1.5 py-2 sm:px-4">Source</TableHead>
+                  <TableHead className="h-auto break-words px-1.5 py-2 text-right text-xs sm:px-4 sm:text-sm">Categorized automatically</TableHead>
+                  <TableHead className="h-auto break-words px-1.5 py-2 text-right text-xs sm:px-4 sm:text-sm">Correct when applied</TableHead>
+                  <TableHead className="h-auto break-words px-1.5 py-2 text-right text-xs sm:px-4 sm:text-sm">Found</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -166,10 +166,10 @@ export default function CategorizationQuality() {
                   const applied = !!s && s.coverage > 0;
                   return (
                     <TableRow key={key} className={key === "combined" ? "font-medium" : undefined}>
-                      <TableCell className="text-sm">{label}</TableCell>
-                      <TableCell className="text-right text-sm tabular-nums">{percent(s?.coverage)}</TableCell>
-                      <TableCell className="text-right text-sm tabular-nums">{applied ? percent(s.precision) : "—"}</TableCell>
-                      <TableCell className="text-right text-sm tabular-nums">{applied ? percent(s.recall) : "—"}</TableCell>
+                      <TableCell className="break-words px-1.5 text-xs sm:px-4 sm:text-sm">{label}</TableCell>
+                      <TableCell className="px-1.5 text-right text-xs tabular-nums sm:px-4 sm:text-sm">{percent(s?.coverage)}</TableCell>
+                      <TableCell className="px-1.5 text-right text-xs tabular-nums sm:px-4 sm:text-sm">{applied ? percent(s.precision) : "—"}</TableCell>
+                      <TableCell className="px-1.5 text-right text-xs tabular-nums sm:px-4 sm:text-sm">{applied ? percent(s.recall) : "—"}</TableCell>
                     </TableRow>
                   );
                 })}

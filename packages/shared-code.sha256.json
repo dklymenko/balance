@@ -24,7 +24,7 @@
   "packages/core/src/finance.ts": "e1f297b5ddb6d2c4e69e7173dfbff858d18fb986d66a731655187cdb8aba0ad2",
   "packages/core/src/index.ts": "33db62c5975763bddcc9bb276b84cf9c9a6f8fc8a8dbd151be6a419c65675402",
   "packages/core/src/merchant.ts": "7ae03c73f8e71e2bbe698fb4671313657b40bf444948f606273e6ba5c91c55c1",
-  "packages/core/src/serviceActivity.ts": "6d7ab68da41f4ffe8c22a778fe4c7c7cfd2efeaf617aa3f403c92e47ace671d4",
+  "packages/core/src/serviceActivity.ts": "c672944c67b4d26043def65c365310ac0da1a625b8e7d20300d351574132cdda",
   "packages/core/src/split.ts": "1d7afe4e025d933e602c501ec83dd8be01547c0b6165dfafd1d3f3179c76b503",
   "packages/core/src/syncTypes.ts": "aa3f8faaa4184a72d7fb081a79ffb31d007093677afd8de68183eac6b536694d",
   "packages/core/src/transferMatch.ts": "d8108f8f652c8f3329ad718953fbd35accd78aa305073188eeeb906d16609f8a",

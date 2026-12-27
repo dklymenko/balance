@@ -23,7 +23,7 @@ describe("Subscriptions", () => {
     expect(screen.getByText("2 recurring charges")).toBeInTheDocument();
     expect(screen.getByText("Streamly")).toBeInTheDocument();
     expect(screen.getByText("MusicNow")).toBeInTheDocument();
-    expect(screen.getByText(/4 charges/)).toBeInTheDocument();
+    expect(screen.getByText(/Monthly · last paid 2025-06-03/)).toBeInTheDocument();
   });
 
   it("explains itself when nothing is detected yet", async () => {
@@ -40,13 +40,13 @@ describe("Subscriptions", () => {
   });
 });
 
-it("shows service activity even before the first monthly pattern", async () => {
+it("ignores historical spending from an older server", async () => {
   stubApi({ subscriptions: [], total_monthly_usd: 0, services: [
     { name: "Apple TV", key: "apple tv", total_cents: 999, charges: [
       { id: 32, description: "APPLE TV+", amount_usd: 999, category_name: "Streaming", date: "2026-11-20" },
     ] },
   ] });
   render(<Subscriptions />);
-  expect(await screen.findByText("Apple TV")).toBeInTheDocument();
-  expect(screen.getByText(/1 charge · Streaming/)).toBeInTheDocument();
+  expect(await screen.findByText(/No subscriptions detected yet/)).toBeInTheDocument();
+  expect(screen.queryByText("Apple TV")).not.toBeInTheDocument();
 });

@@ -1,6 +1,5 @@
 // A category describes the budget. The service comes from the descriptor,
 // even when several services share a category and charge identical amounts.
-import { merchantKey } from "./categorize/merchantKey.js";
 
 const SERVICES: [RegExp, string, string][] = [
   [/\bnetflix\b/, "netflix", "Netflix"],
@@ -15,7 +14,32 @@ const SERVICES: [RegExp, string, string][] = [
   [/\bhbo *(?:max)?\b/, "hbo", "HBO Max"],
   [/\bparamount *plus\b/, "paramount", "Paramount+"],
   [/\bpeacock(?:tv)?\b/, "peacock", "Peacock"],
+  [/\b(?:open *ai|chat *gpt)\b/, "openai", "OpenAI"],
+  [/\b(?:anthropic|claude(?: ai)?)\b/, "anthropic", "Claude"],
+  [/\b(?:google *)?gemini\b/, "gemini", "Google Gemini"],
+  [/\bperplexity\b/, "perplexity", "Perplexity"],
+  [/\bcursor(?: ai)?\b/, "cursor", "Cursor"],
+  [/\bmidjourney\b/, "midjourney", "Midjourney"],
+  [/\b(?:digital *ocean)\b/, "digitalocean", "DigitalOcean"],
+  [/\b(?:amazon web services|aws)\b/, "aws", "AWS"],
+  [/\bgoogle *cloud\b/, "google cloud", "Google Cloud"],
+  [/\b(?:microsoft *)?azure\b/, "azure", "Azure"],
+  [/\bcloudflare\b/, "cloudflare", "Cloudflare"],
+  [/\b(?:vercel|zeit co)\b/, "vercel", "Vercel"],
+  [/\bnetlify\b/, "netlify", "Netlify"],
+  [/\bheroku\b/, "heroku", "Heroku"],
+  [/\bhetzner\b/, "hetzner", "Hetzner"],
+  [/\bhostinger\b/, "hostinger", "Hostinger"],
+  [/\blinode\b/, "linode", "Linode"],
+  [/\bgithub\b/, "github", "GitHub"],
+  [/\bsupabase\b/, "supabase", "Supabase"],
+  [/\bnamecheap\b/, "namecheap", "Namecheap"],
+  [/\bgo *daddy\b/, "godaddy", "GoDaddy"],
 ];
+
+export function isSubscriptionCategory(category: string | null) {
+  return /\b(streaming|subscriptions?|memberships?|software|ai|artificial intelligence|hosting|cloud services)\b/i.test(category ?? "");
+}
 
 export function namedService(description: string) {
   const text = description.toLowerCase().replace(/\+/g, " plus ").replace(/[^a-z0-9]+/g, " ");
@@ -23,39 +47,4 @@ export function namedService(description: string) {
     if (pattern.test(text)) return { key, name };
   }
   return null;
-}
-
-export interface ServiceCharge {
-  id: number;
-  date: string;
-  amount_usd: number; // cents
-  description: string;
-  category_name: string | null;
-  pending?: boolean;
-}
-
-// Actual posted charges are independent of cadence estimates. Don't count a
-// single charge as a monthly commitment or infer Apple TV from APPLE.COM/BILL.
-export function serviceActivity(rows: readonly ServiceCharge[], today: string) {
-  const groups = new Map<string, { name: string; charges: ServiceCharge[] }>();
-  const since = new Date(Date.parse(today) - 365 * 86400000).toISOString().slice(0, 10);
-  for (const row of rows) {
-    if (row.pending || row.date <= since || row.date > today || row.amount_usd <= 0) continue;
-    const service = namedService(row.description);
-    if (!service && !/\b(streaming|subscriptions?|memberships?)\b/i.test(row.category_name ?? "")) continue;
-    const key = service?.key || merchantKey(row.description) || row.description.trim().toLowerCase();
-    const group = groups.get(key) ?? { name: service?.name || row.description.trim() || "Unnamed service", charges: [] };
-    group.charges.push({
-      id: row.id, date: row.date, amount_usd: row.amount_usd,
-      category_name: row.category_name, description: row.description,
-    });
-    groups.set(key, group);
-  }
-  return [...groups.entries()].map(([key, group]) => {
-    const charges = group.charges.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
-    return {
-      key, name: namedService(charges[0].description)?.name || charges[0].description.trim() || group.name,
-      total_cents: charges.reduce((sum, c) => sum + c.amount_usd, 0), charges,
-    };
-  }).sort((a, b) => b.total_cents - a.total_cents || a.key.localeCompare(b.key));
 }
