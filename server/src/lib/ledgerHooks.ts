@@ -15,6 +15,7 @@ export type ChangeOp = "upsert" | "delete";
 export interface LedgerChange {
   entity: ChangeEntity;
   entityUuid: string;
+  remap?: import("@balance/core").CategoryRemapOp;
   transfer?: import("@balance/core").TransferConvertOp | import("@balance/core").TransferUndoOp;
   op: ChangeOp;
 }

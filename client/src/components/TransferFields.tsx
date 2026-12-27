@@ -37,6 +37,7 @@ function money(amount: number, currency: string): string {
 }
 
 export default function TransferFields({ source, accounts, choices, otherId, onOtherIdChange, linkId, onLinkIdChange, onCheckingChange }: Props) {
+  const [checking, setChecking] = useState(false);
   const [lookupFailed, setLookupFailed] = useState(false);
   const [candidates, setCandidates] = useState<CounterpartCandidate[]>([]);
 
@@ -48,6 +49,7 @@ export default function TransferFields({ source, accounts, choices, otherId, onO
 
   useEffect(() => {
     setLookupFailed(false);
+    setChecking(false);
     setCandidates([]);
     onLinkIdChange(null);
     if (otherId == null || !sameCurrency) {
@@ -55,10 +57,12 @@ export default function TransferFields({ source, accounts, choices, otherId, onO
       return;
     }
     onCheckingChange(true);
+    setChecking(true);
     let live = true;
     findCounterparts(source, otherId).then((found) => {
       if (!live) return;
       onCheckingChange(false);
+      setChecking(false);
       setCandidates(found);
       onLinkIdChange(found[0]?.id ?? null);
     }).catch(() => {
@@ -97,6 +101,11 @@ export default function TransferFields({ source, accounts, choices, otherId, onO
         <span>{money(source.amount_fx, currency)} from {fromName} → {toName}</span>
       </p>
 
+      {source.pending && otherId != null && !checking && !lookupFailed && candidates.length === 0 && (
+        <p className="text-sm text-muted-foreground">
+          Choose an account with a matching transaction to link this pending payment.
+        </p>
+      )}
       {lookupFailed && <p role="alert" className="text-sm text-destructive">
         Couldn't check for existing transactions. Choose the account again to retry.
       </p>}
@@ -109,15 +118,17 @@ export default function TransferFields({ source, accounts, choices, otherId, onO
               <span>
                 Link with this existing transaction
                 <span className="block text-xs text-muted-foreground">
-                  {c.date} · {c.description || "No description"} · {money(c.amount_fx, currency)}
+                  {c.date} · {c.description || "No description"} · {money(c.amount_fx, currency)}{c.pending && " · Pending"}
                 </span>
               </span>
             </label>
           ))}
-          <label className="flex items-start gap-2 text-sm">
-            <input type="radio" name="counterpart" className="mt-1" checked={linkId === null} onChange={() => onLinkIdChange(null)} />
-            <span>Create a new transaction in {other?.name}</span>
-          </label>
+          {!source.pending && (
+            <label className="flex items-start gap-2 text-sm">
+              <input type="radio" name="counterpart" className="mt-1" checked={linkId === null} onChange={() => onLinkIdChange(null)} />
+              <span>Create a new transaction in {other?.name}</span>
+            </label>
+          )}
         </fieldset>
       )}
     </div>

@@ -18,11 +18,13 @@ import type { PushOp } from "@balance/core";
 export interface LedgerChange {
   entity: "account" | "category" | "tag" | "transaction" | "account_adjustment";
   entityUuid: string;
+  remap?: import("@balance/core").CategoryRemapOp;
   transfer?: import("@balance/core").TransferConvertOp | import("@balance/core").TransferUndoOp;
   op: "upsert" | "delete";
 }
 
 export function buildOpsForChange(db: DB, change: LedgerChange): PushOp[] {
+  if (change.remap) return [change.remap];
   if (change.transfer) return [change.transfer];
   if (change.op === "delete") {
     return [deleteEntityOp(change.entity, change.entityUuid)];

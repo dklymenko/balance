@@ -163,6 +163,7 @@ export function opEntityRef(op: PushOp): { entity: SyncEntity; entity_uuid: stri
     case "upsert":
     case "delete":
       return { entity: op.entity, entity_uuid: op.uuid };
+    case "category_remap":
     case "transfer_convert":
     case "transfer_undo":
       return { entity: "transaction", entity_uuid: op.uuid };

@@ -1,3 +1,4 @@
+import ServiceActivity, { type Service } from "./ServiceActivity";
 import { useEffect, useState } from "react";
 import { Repeat } from "lucide-react";
 
@@ -21,44 +22,53 @@ const USD = new Intl.NumberFormat("en-US", {
 // actually paying for every month?". Rendered as a report view inside the
 // Reports page (rail entry "subscriptions").
 export default function SubscriptionsReport() {
+  const [services, setServices] = useState<Service[]>([]);
+  const [retry, setRetry] = useState(0);
   const [subs, setSubs] = useState<Subscription[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    setLoading(true);
+    setError(null);
     const controller = new AbortController();
     fetch("/api/insights/subscriptions", { signal: controller.signal })
       .then((r) => {
         if (!r.ok) throw new Error(`Request failed (${r.status})`);
         return r.json();
       })
-      .then((d: { subscriptions?: Subscription[]; total_monthly_usd?: number }) => {
-        setSubs(Array.isArray(d.subscriptions) ? d.subscriptions : []);
-        setTotal(typeof d.total_monthly_usd === "number" ? d.total_monthly_usd : 0);
+      .then((d: { subscriptions?: Subscription[]; total_monthly_usd?: number; services?: Service[] }) => {
+        if (!Array.isArray(d.subscriptions) || typeof d.total_monthly_usd !== "number" ||
+            (d.services !== undefined && !Array.isArray(d.services))) throw new Error("Invalid subscriptions response");
+        if (controller.signal.aborted) return;
+        setServices(d.services ?? []);
+        setSubs(d.subscriptions);
+        setTotal(d.total_monthly_usd);
         setError(null);
       })
       .catch(() => { if (!controller.signal.aborted) setError("Couldn't load recurring charges. Please try again."); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, []);
+  }, [retry]);
 
   return (
     <div className="max-w-2xl space-y-6">
       <p className="text-sm text-muted-foreground">
-        Recurring charges detected in your ledger: monthly cadence, stable amount.
+        Keep one Streaming category and put the service name in each transaction description.
       </p>
 
       {error ? (
         <p role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
-          {error}
+          {error} <button type="button" className="underline" onClick={() => setRetry((n) => n + 1)}>Retry</button>
         </p>
       ) : loading ? (
         <p className="text-sm text-muted-foreground">Looking for recurring charges…</p>
       ) : subs.length === 0 ? (
         <div className="rounded-lg border py-10 px-6 text-center text-sm text-muted-foreground">
-          No subscriptions detected yet. Detection needs about three months of
-          transactions for a merchant, so keep the ledger current and check back.
+          No subscriptions detected yet. Monthly estimates need three regularly spaced posted charges
+          at a similar price. Excluded charges are hidden. Use the Streaming or Subscriptions category
+          to see individual services even before a monthly pattern emerges.
         </div>
       ) : (
         <>
@@ -90,6 +100,7 @@ export default function SubscriptionsReport() {
           </ul>
         </>
       )}
+      {!loading && !error && <ServiceActivity services={services} />}
     </div>
   );
 }

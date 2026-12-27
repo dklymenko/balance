@@ -1455,7 +1455,7 @@ export default function Transactions() {
                               ariaLabel: `${isSplitTx(tx) ? "Edit split of" : "Split"} ${tx.description || "transaction"}`,
                               icon: <Split />, onSelect: () => setSplitTx(tx) },
                           ] : []),
-                          ...(tx.type !== "transfer" && !isSplitTx(tx) && !tx.pending ? [
+                          ...(tx.type !== "transfer" && !isSplitTx(tx) ? [
                             { label: "Convert to transfer…", ariaLabel: `Convert ${tx.description || "transaction"} to a transfer`,
                               icon: <ArrowLeftRight />, onSelect: () => openEdit(tx, true) },
                           ] : []),

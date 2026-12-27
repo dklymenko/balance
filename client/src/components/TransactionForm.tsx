@@ -96,6 +96,7 @@ export interface TransactionPayload {
   type: "debit" | "credit" | "transfer";
   to_account_id?: number;
   exclude_from_reports?: boolean;
+  needs_review?: boolean;
   // Split Transactions: the parts to save (omitted = leave the split as it
   // is, [] = remove it so category_id applies).
   splits?: SplitPartInput[];
@@ -118,7 +119,7 @@ export interface InitialTransaction {
   transfer_direction?: "out" | "in" | null;
   exclude_from_reports?: boolean;
   tag_ids?: number[];
-  // Still pending at the bank: can't become a transfer until it posts.
+  // A pending row can link to an existing counterpart.
   pending?: boolean;
   // Bank-imported: amount, date, type and account come from the bank feed
   // and can't be edited (the server refuses it); the rest stays editable.
@@ -200,9 +201,8 @@ export default function TransactionForm({
   const originalType = initial?.type;
   const initialSplit = !!initial?.splits?.length;
   // Editing an ordinary row: Transfer is offered next to its own type (a
-  // bank-imported row keeps Expense/Income locked). Not for a split or
-  // pending row, which the server can't convert.
-  const canBecomeTransfer = isEditing && originalType !== "transfer" && !!onSaveAsTransfer && !initialSplit && !initial?.pending;
+  // bank-imported row keeps Expense/Income locked). Split rows must be unsplit first.
+  const canBecomeTransfer = isEditing && originalType !== "transfer" && !!onSaveAsTransfer && !initialSplit;
   // Editing a transfer: the type its opened leg goes back to, the same way
   // the server decides it (money out -> Expense, in -> Income).
   const backType: "debit" | "credit" | null = isEditing && originalType === "transfer" && !!initial?.transfer_group_id && !!onConvertBack
@@ -237,6 +237,7 @@ export default function TransactionForm({
   // Automatic categorization: a category the person picked is never replaced;
   // one the engine filled in (autoCategoryId) may be, by a newer suggestion.
   const [categoryTouched, setCategoryTouched] = useState(false);
+  const categoryExplicitlySelected = useRef(false);
   const [autoCategoryId, setAutoCategoryId] = useState<number | null>(null);
   const [suggested, setSuggested] = useState<Alternative[]>([]);
   // Transfer chosen on an ordinary row: the other side's account, and the
@@ -276,6 +277,7 @@ export default function TransactionForm({
       setSplits(initial?.splits?.length ? initial.splits : null);
       setSplitOpen(false);
       setCategoryTouched(initial?.category_id != null);
+      categoryExplicitlySelected.current = false;
       setAutoCategoryId(null);
       setSuggested([]);
       setOtherAccountId(initial?.suggestedId ?? null);
@@ -393,6 +395,7 @@ export default function TransactionForm({
   function pickCategory(id: number) {
     setCategoryId(id);
     setCategoryTouched(true);
+    categoryExplicitlySelected.current = true;
     setAutoCategoryId(null);
     setSuggested([]);
   }
@@ -439,7 +442,7 @@ export default function TransactionForm({
   }, [suggestKey, categoryTouched]);
 
   const canSubmit = backFromTransfer || (!!accountId && amountValid && (
-    toTransfer ? otherAccountId != null && !checkingTransfer
+    toTransfer ? otherAccountId != null && !checkingTransfer && (!initial?.pending || linkId != null)
       : !isTransfer || (!!toAccountId && toAccountId !== accountId)
   ));
 
@@ -448,7 +451,7 @@ export default function TransactionForm({
   const convertSource = useMemo<ConvertSource | null>(() => (initial && toTransfer ? {
     id: initial.id, account_id: initial.account_id, account_name: initial.account_name ?? null,
     type: initial.type, amount_fx: convertCents != null ? convertCents / 100 : initial.amount_fx,
-    date: date || initial.date, description,
+    date: date || initial.date, description, pending: initial.pending,
   } : null), [initial, toTransfer, convertCents, date]); // eslint-disable-line react-hooks/exhaustive-deps -- the description doesn't change the match
   const transferChoices = useMemo(
     () => (initial ? selectableAccounts(accounts).filter((a) => a.id !== initial.account_id) : []),
@@ -492,6 +495,7 @@ export default function TransactionForm({
     const payload: TransactionPayload = {
       account_id: Number(accountId),
       category_id: finalCategoryId,
+      ...(categoryExplicitlySelected.current && initial?.imported && finalCategoryId != null ? { needs_review: false } : {}),
       date,
       description,
       amount_fx: amountFx,

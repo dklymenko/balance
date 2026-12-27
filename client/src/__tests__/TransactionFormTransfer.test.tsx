@@ -192,10 +192,17 @@ describe("TransactionForm -- Transfer in the Type dropdown", () => {
     expect(screen.getByRole("combobox", { name: "To account" })).toBeInTheDocument();
   });
 
-  it("does not offer Transfer on a pending row", () => {
-    renderForm({ initial: { ...imported, pending: true }, startAsTransfer: true });
-    expect(screen.getByRole("combobox", { name: "Type" })).toBeDisabled();
-    expect(screen.getByRole("combobox", { name: "Type" })).toHaveTextContent("Expense");
+  it("links a pending row only to an existing counterpart", async () => {
+    const user = userEvent.setup();
+    const { onSaveAsTransfer } = renderForm({ initial: { ...imported, pending: true }, startAsTransfer: true });
+    expect(screen.getByRole("combobox", { name: "Type" })).toHaveTextContent("Transfer");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    await user.click(screen.getByRole("combobox", { name: "To account" }));
+    await user.click(await screen.findByRole("option", { name: "Savings" }));
+    expect(await screen.findByRole("radio", { name: /Link with this existing transaction/ })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: /Create a new transaction/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSaveAsTransfer).toHaveBeenCalledWith(expect.anything(), [], 3, 20));
   });
 });
 

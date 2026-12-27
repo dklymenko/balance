@@ -3,6 +3,7 @@ import { Check, ChevronsUpDown, ChevronRight, ChevronDown, Pencil, Plus, Trash2 
 import { cn } from "@/lib/utils";
 import { rankCategoryMatches } from "@/lib/categorySearch";
 import { tagColor } from "@/components/TagPicker";
+import CategoryAudit from "@/components/CategoryAudit";
 import PageContainer from "@/components/PageContainer";
 import { Button } from "@/components/ui/button";
 import {
@@ -380,9 +381,10 @@ export default function Categories() {
 
   return (
     <PageContainer className="py-6 space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-semibold tracking-tight">Categories</h1>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <CategoryAudit categories={categories} />
             <Button variant="outline" size="sm" onClick={() => { setBatchResult(null); setBatchOpen(true); }}>
               Batch Import
             </Button>

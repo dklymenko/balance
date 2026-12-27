@@ -29,6 +29,7 @@ export interface ConvertSource {
 
 // An existing row that could be the other side.
 export interface CounterpartCandidate {
+  pending?: boolean;
   id: number;
   date: string;
   description: string;
@@ -89,5 +90,5 @@ export async function findCounterparts(tx: ConvertSource, accountId: number): Pr
   return (body.rows ?? [])
     .filter((r) => r.type === opposite && cents(r.amount_fx) === cents(tx.amount_fx) && !(r.splits?.length))
     .sort((a, b) => Math.abs(day(a.date) - day(tx.date)) - Math.abs(day(b.date) - day(tx.date)) || b.id - a.id)
-    .map(({ id, date, description, amount_fx }) => ({ id, date, description, amount_fx }));
+    .map(({ id, date, description, amount_fx, pending }) => ({ id, date, description, amount_fx, pending }));
 }

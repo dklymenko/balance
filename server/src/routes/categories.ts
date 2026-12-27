@@ -1,3 +1,4 @@
+import { categoryUsage, remapCategory } from "../lib/categoryRemap.js";
 import { Router } from "express";
 import { and, eq, isNull } from "drizzle-orm";
 import type { DrizzleDB } from "../db/types.js";
@@ -35,6 +36,29 @@ router.get("/", async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Failed to fetch categories" });
+  }
+});
+
+router.get("/usage", async (req, res) => {
+  try {
+    res.json(await categoryUsage(db));
+  } catch (err) {
+    sendError(res, err, "Could not load category usage.");
+  }
+});
+
+router.post("/remap", async (req, res) => {
+  try {
+    const { from, to, mode, version } = req.body ?? {};
+    if (!Number.isInteger(from) || !Number.isInteger(to) || !parsePositiveId(String(from)) || !parsePositiveId(String(to))) {
+      return res.status(400).json({ error: "Choose a source and destination category." });
+    }
+    if (mode !== "preview" && !(mode === "apply" && typeof version === "string" && /^[a-f0-9]{64}$/.test(version))) {
+      return res.status(400).json({ error: "Preview the move before confirming." });
+    }
+    res.json(await remapCategory(db, from, to, mode === "preview" ? { mode } : { mode: "apply", version }));
+  } catch (err) {
+    sendError(res, err, "Could not move transactions.");
   }
 });
 

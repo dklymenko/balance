@@ -188,7 +188,18 @@ export interface TransferUndoOp {
   category_uuid: string | null;
 }
 
-export type PushOp = UpsertOp | DeleteOp | TransferCreateOp | TransferConvertOp | TransferUndoOp | AccountAdjustOp;
+// Move only the matching category on this transaction, subject to the
+// version of its matching amounts and split positions seen on the device.
+export interface CategoryRemapOp {
+  op_id: string;
+  type: "category_remap";
+  uuid: string;
+  source_uuid: string;
+  target_uuid: string;
+  version: string;
+}
+
+export type PushOp = CategoryRemapOp | UpsertOp | DeleteOp | TransferCreateOp | TransferConvertOp | TransferUndoOp | AccountAdjustOp;
 
 export const PUSH_BATCH_LIMIT = 200;
 

@@ -1,3 +1,4 @@
+import { namedService, serviceActivity } from "@balance/core";
 import { Router } from "express";
 import { and, eq, gte, sql, notInArray } from "drizzle-orm";
 import type { DrizzleDB } from "../db/types.js";
@@ -40,7 +41,7 @@ export function detectSubscriptions(
 ): Subscription[] {
   const byMerchant = new Map<string, typeof rows>();
   for (const r of rows) {
-    const key = normalizeMerchant(r.description);
+    const key = namedService(r.description)?.key ?? normalizeMerchant(r.description);
     if (!key) continue;
     const list = byMerchant.get(key);
     if (list) list.push(r); else byMerchant.set(key, [r]);
@@ -86,6 +87,7 @@ export function createInsightsRouter(db: DrizzleDB) {
       const cutoff = new Date(Date.now() - LOOKBACK_DAYS * DAY_MS).toISOString().slice(0, 10);
       const rows = await db
         .select({
+          id: transactions.id, pending: transactions.pending,
           date: transactions.date,
           description: transactions.description,
           amount_usd: transactions.amount_usd,
@@ -105,9 +107,11 @@ export function createInsightsRouter(db: DrizzleDB) {
           gte(transactions.date, cutoff),
         ));
 
-      const subscriptions = detectSubscriptions(rows);
+      const posted = rows.filter((row) => !row.pending);
+      const services = serviceActivity(posted, new Date().toISOString().slice(0, 10));
+      const subscriptions = detectSubscriptions(posted);
       const total = subscriptions.reduce((s, x) => s + x.monthly_usd, 0);
-      res.json({ subscriptions, total_monthly_usd: Math.round(total * 100) / 100 });
+      res.json({ subscriptions, ...(services.length ? { services } : {}), total_monthly_usd: Math.round(total * 100) / 100 });
     } catch (err) {
       console.error(err);
       res.status(500).json({ error: "Failed to detect subscriptions" });

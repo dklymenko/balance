@@ -50,6 +50,21 @@ describe("TransactionForm -- exclude from reports", () => {
     expect(onSave.mock.calls[0][0]).toMatchObject({ exclude_from_reports: true });
   });
 
+  it("treats re-selecting a prefilled category on a pending bank row as a review", async () => {
+    const initial = {
+      id: 9, account_id: 1, category_id: 7, date: "2026-01-01",
+      description: "Pending charge", amount_fx: 10, exchange_rate: 1,
+      type: "debit" as const, imported: true, pending: true,
+    };
+    const { onSave } = renderForm({
+      initial, categories: [{ id: 7, name: "Groceries", parent_id: null, kind: "expense" }],
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Groceries" }));
+    fireEvent.submit(screen.getByRole("button", { name: "Save" }).closest("form")!);
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).toMatchObject({ category_id: 7, needs_review: false });
+  });
+
   it("preserves exclude_from_reports from the edited transaction", async () => {
     const initial = {
       id: 9, account_id: 1, category_id: null, date: "2026-01-01",
