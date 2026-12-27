@@ -94,6 +94,7 @@ interface Transaction {
   split_suggestion?: SplitSuggestion | null;
   // Transfer Matching: for review rows, the other side of a likely transfer.
   transfer_suggestion?: TransferSuggestion | null;
+  suggested_transfer_account_id?: number | null;
   // Who chose the category on this Mac (null: as Balance Cloud sent it).
   category_source?: "user" | "rule" | "merchant" | "model" | null;
 }
@@ -233,6 +234,7 @@ export default function Transactions() {
   const [filterAmountExact, setFilterAmountExact] = useState("");
   const [filterAmountMax, setFilterAmountMax] = useState("");
   const [filterTagId, setFilterTagId] = useState<string>("all");
+  const [filterExcluded, setFilterExcluded] = useState(false);
   const [filterRecent, setFilterRecent] = useState(false);
   const [reviewOnly, setReviewOnly] = useState(false);
   const [reviewBusy, setReviewBusy] = useState(false);
@@ -367,6 +369,7 @@ export default function Transactions() {
       if (filterAmountMax) p.set("amount_max", filterAmountMax);
     }
     if (filterTagId !== "all") p.set("tag_id", filterTagId);
+    if (filterExcluded) p.set("excluded", "true");
     if (filterRecent) p.set("recent", "1");
     if (reviewOnly) p.set("needs_review", "1");
     if (search.trim()) p.set("search", search.trim());
@@ -439,7 +442,7 @@ export default function Transactions() {
     const t = setTimeout(() => loadPage(true), 250);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedAccountIds, selectedCategoryIds, uncategorizedOnly, selectedTypes, dateFrom, dateTo, filterAmountMin, filterAmountExact, filterAmountMax, filterTagId, filterRecent, reviewOnly, search]);
+  }, [selectedAccountIds, selectedCategoryIds, uncategorizedOnly, selectedTypes, dateFrom, dateTo, filterAmountMin, filterAmountExact, filterAmountMax, filterTagId, filterExcluded, filterRecent, reviewOnly, search]);
 
   // Group transfer pairs using their explicit direction. Legs that carry a
   // transfer_group_id pair exactly by it; the date+amount heuristic only
@@ -607,9 +610,10 @@ export default function Transactions() {
     setFormOpen(true);
   }
 
-  function openEdit(tx: Transaction, asTransfer = false) {
+  function openEdit(tx: Transaction, asTransfer = false, suggestedId?: number) {
     setEditAsTransfer(asTransfer);
     setEditingTx({
+      suggestedId,
       id: tx.id,
       account_id: tx.account_id,
       category_id: tx.category_id,
@@ -806,6 +810,22 @@ export default function Transactions() {
     }
   }
 
+  // A prediction alone must never post a transfer. Open the normal
+  // conversion flow so the person can verify both accounts and the amount.
+  function directionHint(tx: Transaction) {
+    const id = tx.suggested_transfer_account_id;
+    if (!id || tx.pending || tx.transfer_suggestion || tx.type === "transfer" || isSplitTx(tx)) return null;
+    const account = accounts.find((a) => a.id === id && a.is_active !== false);
+    if (!account) return null;
+    return (
+      <button type="button" disabled={reviewBusy}
+        className="max-w-full rounded-full border border-dashed border-emerald-400 px-2 py-0.5 text-left text-xs text-emerald-700 [overflow-wrap:anywhere] dark:text-emerald-300"
+        onClick={(e) => { e.stopPropagation(); openEdit(tx, true, id); }}>
+        Usually a transfer {tx.type === "credit" ? "from" : "to"} {account.name}
+      </button>
+    );
+  }
+
   // Transfer Matching chip: link both rows (both leave Needs review).
   async function linkSuggested(tx: { id: number; transfer_suggestion?: TransferSuggestion | null }) {
     const s = tx.transfer_suggestion;
@@ -836,7 +856,7 @@ export default function Transactions() {
       await dismissTransfer(tx.id, s.counterpart_transaction_id);
       const pair = new Set([tx.id, s.counterpart_transaction_id]);
       setTxList((prev) => prev.map((item) => (pair.has(item.id) && item.transfer_suggestion &&
-        pair.has(item.transfer_suggestion.counterpart_transaction_id) ? { ...item, transfer_suggestion: null } : item)));
+        pair.has(item.transfer_suggestion.counterpart_transaction_id) ? { ...item, transfer_suggestion: null, suggested_transfer_account_id: null } : item)));
     } catch (error) {
       setImportMsg(`Error: ${error instanceof Error ? error.message : "Couldn't dismiss the suggestion"}`);
     }
@@ -879,6 +899,7 @@ export default function Transactions() {
           amount_usd: tx.amount_usd, type: tx.type, exclude_from_reports: !tx.exclude_from_reports,
         }),
       }), "Couldn't update report inclusion.");
+      if (filterExcluded) { void reload(); return; }
       setTxList((prev) => prev.map((t) => (t.id === tx.id ? { ...t, exclude_from_reports: !t.exclude_from_reports } : t)));
     } catch {
       setImportMsg("Error: Couldn't update report inclusion. Please try again.");
@@ -943,6 +964,7 @@ export default function Transactions() {
       if (ids.length === 0) return;
       if (!confirm("Delete this transaction? Linked transfer entries are removed together.")) return;
       await requireOk(await fetch(`/api/transactions/${ids[0]}`, { method: "DELETE" }), "failed to delete transaction");
+      closeForm();
       refreshAccounts();
       reload();
     } catch {
@@ -1077,7 +1099,7 @@ export default function Transactions() {
 
   const hasFilters = selectedAccountIds.size > 0 || selectedCategoryIds.size > 0 || uncategorizedOnly
     || selectedTypes.size > 0 || !!dateFrom || !!dateTo || !!filterAmountMin || !!filterAmountExact || !!filterAmountMax
-    || filterTagId !== "all" || filterRecent || reviewOnly;
+    || filterTagId !== "all" || filterExcluded || filterRecent || reviewOnly;
 
   // Number of distinct active filter groups -- shown as a badge on the Filter button.
   const activeFilterCount =
@@ -1087,6 +1109,7 @@ export default function Transactions() {
     (dateFrom || dateTo ? 1 : 0) +
     (filterAmountMin || filterAmountExact || filterAmountMax ? 1 : 0) +
     (filterTagId !== "all" ? 1 : 0) +
+    (filterExcluded ? 1 : 0) +
     (filterRecent ? 1 : 0) +
     (reviewOnly ? 1 : 0);
 
@@ -1102,6 +1125,7 @@ export default function Transactions() {
     setFilterAmountExact("");
     setFilterAmountMax("");
     setFilterTagId("all");
+    setFilterExcluded(false);
     setFilterRecent(false);
     setReviewOnly(false);
   }
@@ -1431,7 +1455,7 @@ export default function Transactions() {
                               ariaLabel: `${isSplitTx(tx) ? "Edit split of" : "Split"} ${tx.description || "transaction"}`,
                               icon: <Split />, onSelect: () => setSplitTx(tx) },
                           ] : []),
-                          ...(tx.type !== "transfer" && !isSplitTx(tx) && !tx.pending ? [
+                          ...(tx.type !== "transfer" && !isSplitTx(tx) ? [
                             { label: "Convert to transfer…", ariaLabel: `Convert ${tx.description || "transaction"} to a transfer`,
                               icon: <ArrowLeftRight />, onSelect: () => openEdit(tx, true) },
                           ] : []),
@@ -1439,8 +1463,7 @@ export default function Transactions() {
                             { label: "Convert back to expense/income", ariaLabel: `Convert ${tx.description || "transfer"} back to expense/income`,
                               icon: <Undo2 />, onSelect: () => void convertBack(tx.id) },
                           ] : []),
-                          // Exclude-from-reports toggle -- advanced power users only.
-                          ...(advanced ? [
+                          ...(tx.type !== "transfer" ? [
                             { label: tx.exclude_from_reports ? "Include in reports" : "Exclude from reports",
                               ariaLabel: tx.exclude_from_reports ? "Include transaction in reports" : "Exclude transaction from reports",
                               icon: <EyeOff />, onSelect: () => handleToggleExclude(tx) },
@@ -1493,6 +1516,7 @@ export default function Transactions() {
                                 <ImportBadges tx={tx} t={t} duplicate={false} />
                                 <WhyCategory tx={tx} />
                                 <TransferChip tx={tx} onLink={linkSuggested} onDismiss={dismissSuggested} disabled={reviewBusy} compact />
+                                {directionHint(tx)}
                                 <UsuallySplitChip tx={tx} onOpen={() => setSplitTx(tx)} disabled={reviewBusy} compact />
                                 <DuplicateActions tx={tx} t={t} onKeep={keepBoth} onDiscard={discardImport} />
                                 <SuggestionChips tx={tx} suggestions={rowSuggestions.get(tx.id)} categories={categories}
@@ -1638,9 +1662,10 @@ export default function Transactions() {
                             {txSign(tx.type)}{USD.format(tx.amount_usd)}
                           </div>
                         </button>
-                        {tx.transfer_suggestion && !isSplitTx(tx) && tx.type !== "transfer" && (
+                        {(tx.transfer_suggestion || tx.suggested_transfer_account_id) && !isSplitTx(tx) && tx.type !== "transfer" && (
                           <div className="px-4 pb-2 pl-[4.25rem]">
                             <TransferChip tx={tx} onLink={linkSuggested} onDismiss={dismissSuggested} disabled={reviewBusy} />
+                            {directionHint(tx)}
                           </div>
                         )}
                         {tx.category_id == null && !!rowSuggestions.get(tx.id)?.length && (
@@ -1649,7 +1674,7 @@ export default function Transactions() {
                               onPick={setRowCategory} disabled={reviewBusy} />
                           </div>
                         )}
-                        {tx.split_suggestion && !tx.transfer_suggestion && !isSplitTx(tx) && tx.type !== "transfer" && (
+                        {tx.split_suggestion && !(tx.transfer_suggestion || tx.suggested_transfer_account_id) && !isSplitTx(tx) && tx.type !== "transfer" && (
                           <div className="px-4 pb-2 pl-[4.25rem]">
                             <UsuallySplitChip tx={tx} onOpen={() => setSplitTx(tx)} disabled={reviewBusy} />
                           </div>
@@ -1703,6 +1728,7 @@ export default function Transactions() {
             amountMin={filterAmountMin} setAmountMin={setFilterAmountMin}
             amountExact={filterAmountExact} setAmountExact={setFilterAmountExact}
             amountMax={filterAmountMax} setAmountMax={setFilterAmountMax}
+            excluded={filterExcluded} setExcluded={setFilterExcluded}
             recent={filterRecent} setRecent={setFilterRecent}
             reviewOnly={reviewOnly} setReviewOnly={setReviewOnly}
             onClear={clearFilters}
@@ -1794,6 +1820,7 @@ export default function Transactions() {
         allTags={allTags}
         onCreateTag={createTag}
         defaultAccountId={singleSelectedAccountId ?? undefined}
+        onDelete={editingTx ? () => handleDelete([editingTx.id]) : undefined}
         initial={editingTx ?? undefined}
         defaultType={newTxType}
         title={editingTx ? "Edit Transaction" : "Add Transaction"}

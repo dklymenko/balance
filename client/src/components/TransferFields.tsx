@@ -24,6 +24,7 @@ interface Props {
   onOtherIdChange: (id: number | null) => void;
   // The existing row to link, or null to create a new one.
   linkId: number | null;
+  onCheckingChange: (checking: boolean) => void;
   onLinkIdChange: (id: number | null) => void;
 }
 
@@ -35,7 +36,9 @@ function money(amount: number, currency: string): string {
   }
 }
 
-export default function TransferFields({ source, accounts, choices, otherId, onOtherIdChange, linkId, onLinkIdChange }: Props) {
+export default function TransferFields({ source, accounts, choices, otherId, onOtherIdChange, linkId, onLinkIdChange, onCheckingChange }: Props) {
+  const [checking, setChecking] = useState(false);
+  const [lookupFailed, setLookupFailed] = useState(false);
   const [candidates, setCandidates] = useState<CounterpartCandidate[]>([]);
 
   const own = accounts.find((a) => a.id === source.account_id);
@@ -45,20 +48,26 @@ export default function TransferFields({ source, accounts, choices, otherId, onO
   const incoming = source.type === "credit";
 
   useEffect(() => {
+    setLookupFailed(false);
+    setChecking(false);
+    setCandidates([]);
+    onLinkIdChange(null);
     if (otherId == null || !sameCurrency) {
-      setCandidates([]);
-      onLinkIdChange(null);
+      onCheckingChange(false);
       return;
     }
+    onCheckingChange(true);
+    setChecking(true);
     let live = true;
     findCounterparts(source, otherId).then((found) => {
       if (!live) return;
+      onCheckingChange(false);
+      setChecking(false);
       setCandidates(found);
       onLinkIdChange(found[0]?.id ?? null);
     }).catch(() => {
       if (!live) return;
-      setCandidates([]);
-      onLinkIdChange(null);
+      setLookupFailed(true);
     });
     return () => { live = false; };
   }, [source, otherId, sameCurrency]); // eslint-disable-line react-hooks/exhaustive-deps -- onLinkIdChange is a state setter
@@ -92,6 +101,14 @@ export default function TransferFields({ source, accounts, choices, otherId, onO
         <span>{money(source.amount_fx, currency)} from {fromName} → {toName}</span>
       </p>
 
+      {source.pending && otherId != null && !checking && !lookupFailed && candidates.length === 0 && (
+        <p className="text-sm text-muted-foreground">
+          Choose an account with a matching transaction to link this pending payment.
+        </p>
+      )}
+      {lookupFailed && <p role="alert" className="text-sm text-destructive">
+        Couldn't check for existing transactions. Choose the account again to retry.
+      </p>}
       {candidates.length > 0 && (
         <fieldset className="space-y-2">
           <legend className="mb-1 text-sm font-medium">The other side</legend>
@@ -101,15 +118,17 @@ export default function TransferFields({ source, accounts, choices, otherId, onO
               <span>
                 Link with this existing transaction
                 <span className="block text-xs text-muted-foreground">
-                  {c.date} · {c.description || "No description"} · {money(c.amount_fx, currency)}
+                  {c.date} · {c.description || "No description"} · {money(c.amount_fx, currency)}{c.pending && " · Pending"}
                 </span>
               </span>
             </label>
           ))}
-          <label className="flex items-start gap-2 text-sm">
-            <input type="radio" name="counterpart" className="mt-1" checked={linkId === null} onChange={() => onLinkIdChange(null)} />
-            <span>Create a new transaction in {other?.name}</span>
-          </label>
+          {!source.pending && (
+            <label className="flex items-start gap-2 text-sm">
+              <input type="radio" name="counterpart" className="mt-1" checked={linkId === null} onChange={() => onLinkIdChange(null)} />
+              <span>Create a new transaction in {other?.name}</span>
+            </label>
+          )}
         </fieldset>
       )}
     </div>

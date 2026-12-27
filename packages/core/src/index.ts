@@ -12,3 +12,4 @@ export * from "./archive.js";
 export * from "./syncTypes.js";
 export * from "./bankImport/index.js";
 export * from "./categorize/index.js";
+export * from "./serviceActivity.js";

@@ -58,6 +58,7 @@ export function upsertCategoryOp(row: CategoryRow, parentUuid: string | null): U
       name: row.name,
       parent_uuid: parentUuid,
       kind: row.kind,
+      exclude_from_reports: row.exclude_from_reports,
       created_at: row.created_at,
     },
   };
@@ -162,6 +163,10 @@ export function opEntityRef(op: PushOp): { entity: SyncEntity; entity_uuid: stri
     case "upsert":
     case "delete":
       return { entity: op.entity, entity_uuid: op.uuid };
+    case "category_remap":
+    case "transfer_convert":
+    case "transfer_undo":
+      return { entity: "transaction", entity_uuid: op.uuid };
     case "transfer_create":
       return { entity: "transaction", entity_uuid: op.from_leg_uuid };
     case "account_adjust":

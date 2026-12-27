@@ -8,7 +8,7 @@ import type { PullChange } from "@balance/core";
 import * as schema from "../src/schema";
 import type { DB } from "../src/types";
 import { applyPullPage, hydrateFromSnapshot } from "../src/apply";
-import { upsertTransactionOp } from "../src/ops";
+import { upsertCategoryOp, upsertTransactionOp } from "../src/ops";
 import { splitPartsWire } from "../src/splits";
 
 // Bank-import fields and Split Transaction parts replicate per transaction:
@@ -67,6 +67,21 @@ function storedParts(db: DB) {
 const SPLIT = [{ category_uuid: FOOD, amount_fx: 6_001 }, { category_uuid: HOME, amount_fx: 4_000 }];
 
 describe("bank import and split replication on a device", () => {
+  it("replicates category exclusions and tolerates older peers omitting the flag", () => {
+    const { db, sqlite } = makeDb();
+    try {
+      const receive = (seq: number, options: Record<string, unknown>) =>
+        applyPullPage(db, [up("category", FOOD, { ...category("Food"), ...options }, seq)], seq);
+      const send = () => upsertCategoryOp(db.select().from(schema.categories).get()!, null).data;
+      receive(1, { exclude_from_reports: true });
+      expect(send().exclude_from_reports).toBe(true);
+      receive(2, { name: "Groceries" });
+      expect(send()).toMatchObject({ name: "Groceries", exclude_from_reports: true });
+      receive(3, { exclude_from_reports: false });
+      expect(send().exclude_from_reports).toBe(false);
+    } finally { sqlite.close(); }
+  });
+
   it("stores the import fields and the parts, deriving each part's USD from the row", () => {
     const { db, sqlite } = makeDb();
     try {

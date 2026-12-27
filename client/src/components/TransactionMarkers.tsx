@@ -198,10 +198,10 @@ export function TransferChip({ tx, onLink, onDismiss, disabled, compact }: {
         title={`${s.date} · ${s.description || other}`}
         aria-label={`Link ${tx.description || "transaction"} as a transfer with ${other}`}
         className={cn(
-          "inline-flex items-center gap-1 rounded-full border border-dashed border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/30",
-          compact ? "whitespace-nowrap px-1.5 text-[10px] leading-4" : "px-2 py-0.5 text-[11px]",
+          "inline-flex max-w-full items-center gap-1 rounded-full border border-dashed border-emerald-300 [overflow-wrap:anywhere] text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/30",
+          compact ? "px-1.5 text-[10px] leading-4" : "px-2 py-0.5 text-[11px]",
         )}>
-        <ArrowLeftRight className={compact ? "h-2.5 w-2.5" : "h-3 w-3"} /> Link as transfer → {other}
+        <ArrowLeftRight className={compact ? "h-2.5 w-2.5" : "h-3 w-3"} /> Link as transfer {tx.type === "credit" ? "from" : "to"} {other}
       </button>
       <button type="button" disabled={disabled}
         onClick={(e) => { e.stopPropagation(); onDismiss(tx); }}

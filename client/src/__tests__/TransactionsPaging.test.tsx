@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import Transactions from "@/pages/Transactions";
@@ -93,4 +93,17 @@ describe("Transactions -- server-side pagination", () => {
     await user.click(screen.getByRole("button", { name: "Clear filters and search" }));
     expect(search).toHaveValue("");
   });
+});
+
+it("filters for excluded transactions without advanced features", async () => {
+  const user = userEvent.setup();
+  render(<MemoryRouter><Transactions /></MemoryRouter>);
+  await user.click(screen.getByRole("button", { name: "Filter" }));
+  const checkbox = screen.getByRole("checkbox", { name: "Excluded from reports" });
+  expect(checkbox).toHaveAttribute("aria-checked", "false");
+  await user.click(checkbox);
+  expect(checkbox).toHaveAttribute("aria-checked", "true");
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) =>
+    String(url).includes("/api/transactions?") && String(url).includes("excluded=true"),
+  )).toBe(true));
 });

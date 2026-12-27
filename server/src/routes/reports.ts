@@ -3,7 +3,7 @@ import { and, desc, eq, gte, inArray, isNull, notInArray, lte, sql, ne } from "d
 import type { DrizzleDB } from "../db/types.js";
 import { transactions, categories, accounts, transactionTags, transactionSplits } from "../db/schema.js";
 import { fromCents } from "../lib/finance.js";
-import { lineAmountUsd, lineCategoryId, lineIsSplit, splitsJoin } from "../lib/categorizedLines.js";
+import { lineAmountUsd, lineCategoryId, lineIsSplit, reportableLine, splitsJoin } from "../lib/categorizedLines.js";
 
 export function createReportsRouter(db: DrizzleDB) {
 const router = Router();
@@ -74,6 +74,7 @@ router.get("/spend-by-category", async (req, res) => {
 
     const where = and(eq(transactions.type, "debit"),
       eq(transactions.exclude_from_reports, false),
+      reportableLine(db),
       notInExcludedAccount(),
       ...monthBetween(start, end),
       accIds ? inArray(transactions.account_id, accIds) : undefined,
@@ -123,6 +124,7 @@ router.get("/spend-by-category/transactions", async (req, res) => {
 
     const where = and(eq(transactions.type, "debit"),
       eq(transactions.exclude_from_reports, false),
+      reportableLine(db),
       notInExcludedAccount(),
       ...monthBetween(start, end),
       uncategorized ? isNull(lineCategoryId()) : inArray(lineCategoryId(), catIds as number[]),
@@ -170,6 +172,7 @@ router.get("/spend-over-time", async (req, res) => {
 
     const where = and(eq(transactions.type, "debit"),
       eq(transactions.exclude_from_reports, false),
+      reportableLine(db),
       notInExcludedAccount(),
       ...monthBetween(start, end),
       accIds ? inArray(transactions.account_id, accIds) : undefined,
@@ -213,6 +216,7 @@ router.get("/income-spend-savings", async (req, res) => {
 
     const where = and(ne(transactions.type, "transfer"),
       eq(transactions.exclude_from_reports, false),
+      reportableLine(db),
       notInExcludedAccount(),
       ...monthBetween(start, end),
       accIds ? inArray(transactions.account_id, accIds) : undefined
@@ -221,10 +225,11 @@ router.get("/income-spend-savings", async (req, res) => {
     const rows = await db
       .select({
         period:  periodExpr(),
-        income:  sql<number>`SUM(CASE WHEN ${transactions.type} = 'credit' THEN ${transactions.amount_usd} ELSE 0 END)`,
-        spend:   sql<number>`SUM(CASE WHEN ${transactions.type} = 'debit'  THEN ${transactions.amount_usd} ELSE 0 END)`,
+        income:  sql<number>`SUM(CASE WHEN ${transactions.type} = 'credit' THEN ${lineAmountUsd()} ELSE 0 END)`,
+        spend:   sql<number>`SUM(CASE WHEN ${transactions.type} = 'debit'  THEN ${lineAmountUsd()} ELSE 0 END)`,
       })
       .from(transactions)
+      .leftJoin(transactionSplits, splitsJoin())
       .where(where)
       .groupBy(periodExpr())
       .orderBy(periodExpr());
@@ -255,6 +260,7 @@ router.get("/income-spend-savings", async (req, res) => {
 
       const where = and(eq(transactions.type, "debit"),
         eq(transactions.exclude_from_reports, false),
+        reportableLine(db),
         notInExcludedAccount(),
         gte(transactions.date, start),
         lte(transactions.date, end),
@@ -264,9 +270,10 @@ router.get("/income-spend-savings", async (req, res) => {
       const rows = await db
         .select({
           date:      transactions.date,
-          total_usd: sql<number>`SUM(${transactions.amount_usd})`,
+          total_usd: sql<number>`SUM(${lineAmountUsd()})`,
         })
         .from(transactions)
+        .leftJoin(transactionSplits, splitsJoin())
         .where(where)
         .groupBy(transactions.date)
         .orderBy(transactions.date);

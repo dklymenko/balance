@@ -40,6 +40,7 @@ CREATE TABLE `categories` (
 	`name` text NOT NULL,
 	`parent_id` integer,
 	`kind` text DEFAULT 'expense' NOT NULL,
+	`exclude_from_reports` integer DEFAULT 0 NOT NULL,
 	`created_at` text DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
 	FOREIGN KEY (`parent_id`) REFERENCES `categories`(`id`) ON UPDATE no action ON DELETE set null
 );
@@ -105,6 +106,7 @@ CREATE TABLE `transactions` (
 	`type` text NOT NULL,
 	`transfer_group_id` text,
 	`transfer_direction` text,
+	`transfer_created_by_convert` integer DEFAULT false NOT NULL,
 	`exclude_from_reports` integer DEFAULT false NOT NULL,
 	`external_id` text,
 	`pending` integer DEFAULT false NOT NULL,

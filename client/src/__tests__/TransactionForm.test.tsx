@@ -23,7 +23,7 @@ function expectBefore(first: Element, second: Element) {
   expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 }
 
-describe("TransactionForm -- exclude from reports (advanced flag, not shown on the form)", () => {
+describe("TransactionForm -- exclude from reports", () => {
   it("defaults exclude_from_reports to false for a new transaction", async () => {
     const { onSave } = renderForm();
     fireEvent.change(screen.getByLabelText(/amount/i), { target: { value: "50" } });
@@ -31,6 +31,38 @@ describe("TransactionForm -- exclude from reports (advanced flag, not shown on t
 
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave.mock.calls[0][0]).toMatchObject({ account_id: 1, amount_usd: 50, exclude_from_reports: false });
+  });
+
+  it("allows excluding an imported transaction and exposes delete separately from Save", async () => {
+    const initial = {
+      id: 9, account_id: 1, category_id: null, date: "2026-01-01",
+      description: "x", amount_fx: 10, exchange_rate: 1, imported: true,
+      type: "debit" as const, exclude_from_reports: false,
+    };
+    const onDelete = vi.fn().mockResolvedValue(undefined);
+    const { onSave } = renderForm({ initial, onDelete });
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(onDelete).toHaveBeenCalledOnce();
+    expect(onSave).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Exclude from reports" }));
+    fireEvent.submit(screen.getByRole("button", { name: "Save" }).closest("form")!);
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).toMatchObject({ exclude_from_reports: true });
+  });
+
+  it("treats re-selecting a prefilled category on a pending bank row as a review", async () => {
+    const initial = {
+      id: 9, account_id: 1, category_id: 7, date: "2026-01-01",
+      description: "Pending charge", amount_fx: 10, exchange_rate: 1,
+      type: "debit" as const, imported: true, pending: true,
+    };
+    const { onSave } = renderForm({
+      initial, categories: [{ id: 7, name: "Groceries", parent_id: null, kind: "expense" }],
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Groceries" }));
+    fireEvent.submit(screen.getByRole("button", { name: "Save" }).closest("form")!);
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).toMatchObject({ category_id: 7, needs_review: false });
   });
 
   it("preserves exclude_from_reports from the edited transaction", async () => {

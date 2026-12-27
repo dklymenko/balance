@@ -1,3 +1,4 @@
+import { categoryUsage, remapCategory } from "../lib/categoryRemap.js";
 import { Router } from "express";
 import { and, eq, isNull } from "drizzle-orm";
 import type { DrizzleDB } from "../db/types.js";
@@ -38,11 +39,35 @@ router.get("/", async (req, res) => {
   }
 });
 
+router.get("/usage", async (req, res) => {
+  try {
+    res.json(await categoryUsage(db));
+  } catch (err) {
+    sendError(res, err, "Could not load category usage.");
+  }
+});
+
+router.post("/remap", async (req, res) => {
+  try {
+    const { from, to, mode, version } = req.body ?? {};
+    if (!Number.isInteger(from) || !Number.isInteger(to) || !parsePositiveId(String(from)) || !parsePositiveId(String(to))) {
+      return res.status(400).json({ error: "Choose a source and destination category." });
+    }
+    if (mode !== "preview" && !(mode === "apply" && typeof version === "string" && /^[a-f0-9]{64}$/.test(version))) {
+      return res.status(400).json({ error: "Preview the move before confirming." });
+    }
+    res.json(await remapCategory(db, from, to, mode === "preview" ? { mode } : { mode: "apply", version }));
+  } catch (err) {
+    sendError(res, err, "Could not move transactions.");
+  }
+});
+
 // POST /api/categories -- single create
 router.post("/", async (req, res) => {
   try {
-    const { name, parent_id, kind } = req.body as { name: string; parent_id?: number | null; kind?: "income" | "expense" | "both" };
+    const { name, parent_id, kind, exclude_from_reports } = req.body as { name: string; parent_id?: number | null; kind?: "income" | "expense" | "both"; exclude_from_reports?: boolean };
     if (!validName(name)) return res.status(400).json({ error: "name must be between 1 and 200 characters" });
+    if (exclude_from_reports !== undefined && typeof exclude_from_reports !== "boolean") return res.status(400).json({ error: "exclude_from_reports must be a boolean" });
     if (kind !== undefined && !CATEGORY_KINDS.has(kind)) return res.status(400).json({ error: "invalid category kind" });
     const row = await runTransaction(db, async (tx) => {
       if (!(await canUseAsParent(tx, parent_id))) {
@@ -50,7 +75,7 @@ router.post("/", async (req, res) => {
       }
       const [inserted] = await tx
         .insert(categories)
-        .values({ name: name.trim(), parent_id: parent_id ?? null, ...(kind && { kind }) })
+        .values({ name: name.trim(), parent_id: parent_id ?? null, exclude_from_reports, ...(kind && { kind }) })
         .returning();
       recordChange({ entity: "category", entityUuid: inserted.uuid, op: "upsert" });
       return inserted;
@@ -135,8 +160,9 @@ router.patch("/:id", async (req, res) => {
   try {
     const id = parsePositiveId(req.params.id);
     if (id === null) return res.status(400).json({ error: "id must be a positive integer" });
-    const { name, parent_id, kind } = req.body as { name?: string; parent_id?: number | null; kind?: "income" | "expense" | "both" };
+    const { name, parent_id, kind, exclude_from_reports } = req.body as { name?: string; parent_id?: number | null; kind?: "income" | "expense" | "both"; exclude_from_reports?: boolean };
     if (name !== undefined && !validName(name)) return res.status(400).json({ error: "name must be between 1 and 200 characters" });
+    if (exclude_from_reports !== undefined && typeof exclude_from_reports !== "boolean") return res.status(400).json({ error: "exclude_from_reports must be a boolean" });
     if (kind !== undefined && !CATEGORY_KINDS.has(kind)) return res.status(400).json({ error: "invalid category kind" });
     const row = await runTransaction(db, async (tx) => {
       const [current] = await tx.select({ id: categories.id, parent_id: categories.parent_id }).from(categories)
@@ -165,7 +191,7 @@ router.patch("/:id", async (req, res) => {
       }
       const [updated] = await tx
         .update(categories)
-        .set({ ...(name !== undefined && { name: name.trim() }), ...(parent_id !== undefined && { parent_id }), ...(kind !== undefined && { kind }) })
+        .set({ exclude_from_reports, ...(name !== undefined && { name: name.trim() }), ...(parent_id !== undefined && { parent_id }), ...(kind !== undefined && { kind }) })
         .where(and(eq(categories.id, id)))
         .returning();
       if (updated) recordChange({ entity: "category", entityUuid: updated.uuid, op: "upsert" });

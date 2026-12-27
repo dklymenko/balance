@@ -3,6 +3,7 @@ import { Check, ChevronsUpDown, ChevronRight, ChevronDown, Pencil, Plus, Trash2 
 import { cn } from "@/lib/utils";
 import { rankCategoryMatches } from "@/lib/categorySearch";
 import { tagColor } from "@/components/TagPicker";
+import CategoryAudit from "@/components/CategoryAudit";
 import PageContainer from "@/components/PageContainer";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,6 +29,7 @@ interface Category {
   id: number;
   name: string;
   parent_id: number | null;
+  exclude_from_reports?: boolean;
   kind?: "income" | "expense" | "both";
 }
 
@@ -145,6 +147,7 @@ export default function Categories() {
   // Add single form state
   const [newName, setNewName] = useState("");
   const [newParentId, setNewParentId] = useState<string>("none");
+  const [newExcluded, setNewExcluded] = useState(false);
   const [newKind, setNewKind] = useState<"income" | "expense" | "both">("expense");
   const [parentOpen, setParentOpen] = useState(false);
   const [parentSearch, setParentSearch] = useState("");
@@ -262,6 +265,7 @@ export default function Categories() {
           name: newName,
           parent_id: newParentId === "none" ? null : Number(newParentId),
           kind: newKind,
+          exclude_from_reports: newExcluded,
         }),
       });
       if (!response.ok) throw new Error(await responseError(response, "Couldn't add the category."));
@@ -319,13 +323,33 @@ export default function Categories() {
     }
   }
 
-  async function handleSetKind(cat: Category, kind: "expense" | "income" | "both") {
+  function handleSetKind(cat: Category, kind: "expense" | "income" | "both") {
+    return updateSettings(cat, { kind });
+  }
+
+  function reportToggle(cat: Category, inherited = false) {
+    return (
+      <label className="mr-2 flex items-center gap-1.5 py-1 text-xs text-muted-foreground">
+        <input
+          type="checkbox"
+          className="size-4 accent-primary"
+          aria-label={`Exclude ${cat.name} from reports`}
+          checked={inherited || !!cat.exclude_from_reports}
+          disabled={inherited}
+          onChange={(e) => updateSettings(cat, { exclude_from_reports: e.target.checked })}
+        />
+        {inherited ? "Excluded by parent" : "Exclude from reports"}
+      </label>
+    );
+  }
+
+  async function updateSettings(cat: Category, settings: Pick<Category, "kind" | "exclude_from_reports">) {
     setActionError(null);
     try {
       const response = await fetch(`/api/categories/${cat.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind }),
+        body: JSON.stringify(settings),
       });
       if (!response.ok) throw new Error(await responseError(response, "Couldn't update the category."));
       await load();
@@ -357,13 +381,14 @@ export default function Categories() {
 
   return (
     <PageContainer className="py-6 space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-semibold tracking-tight">Categories</h1>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <CategoryAudit categories={categories} />
             <Button variant="outline" size="sm" onClick={() => { setBatchResult(null); setBatchOpen(true); }}>
               Batch Import
             </Button>
-            <Button size="sm" onClick={() => { setActionError(null); setNewName(""); setNewParentId("none"); setNewKind("expense"); setParentOpen(false); setAddOpen(true); }}>
+            <Button size="sm" onClick={() => { setActionError(null); setNewName(""); setNewParentId("none"); setNewKind("expense"); setParentOpen(false); setNewExcluded(false); setAddOpen(true); }}>
               <Plus className="w-4 h-4 mr-1" /> Add
             </Button>
           </div>
@@ -388,7 +413,7 @@ export default function Categories() {
           {tree.map(({ parent, children }) => (
             <div key={parent.id}>
               {/* Parent row -- click to expand/collapse its subcategories */}
-              <div className="flex items-center justify-between px-4 py-3 group">
+              <div className="flex flex-wrap items-center justify-between gap-1 px-4 py-3 group">
                 <button
                   type="button"
                   onClick={() => children.length > 0 && toggleCat(parent.id)}
@@ -406,7 +431,8 @@ export default function Categories() {
                     <span className="text-xs text-muted-foreground">({children.length})</span>
                   )}
                 </button>
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1">
+                  {reportToggle(parent)}
                   <KindToggle cat={parent} onSetKind={handleSetKind} />
                   <RenameButton cat={parent} onRename={openRename} />
                   <Button
@@ -422,13 +448,14 @@ export default function Categories() {
               </div>
               {/* Children -- hidden until the parent is expanded */}
               {expandedCats.has(parent.id) && children.map((child) => (
-                <div key={child.id} className="flex items-center justify-between px-4 py-2.5 bg-muted/30 group">
+                <div key={child.id} className="flex flex-wrap items-center justify-between gap-1 px-4 py-2.5 bg-muted/30 group">
                   <div className="flex items-center gap-2 text-sm text-muted-foreground">
                     {/* Non-navigating indent marker (a chevron here read as "drill in"). */}
                     <span aria-hidden className="text-xs opacity-60">↳</span>
-                    {child.name}
+                    <span className="break-all">{child.name}</span>
                   </div>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {reportToggle(child, parent.exclude_from_reports)}
                     <KindToggle cat={child} onSetKind={handleSetKind} />
                     <RenameButton cat={child} onRename={openRename} />
                     <Button
@@ -570,6 +597,18 @@ export default function Categories() {
                   </Command>
                 </PopoverContent>
               </Popover>
+            </div>
+            <div className="space-y-1.5">
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" className="size-4 accent-primary" checked={newExcluded}
+                  onChange={(e) => setNewExcluded(e.target.checked)} />
+                Exclude from reports
+              </label>
+              <p className="text-xs text-muted-foreground">
+                {parents.find((p) => String(p.id) === newParentId)?.exclude_from_reports
+                  ? "The parent also excludes this category while its setting is on."
+                  : "Applies to past and future transactions, including subcategories."}
+              </p>
             </div>
             <div className="space-y-1.5">
               <Label>Kind</Label>

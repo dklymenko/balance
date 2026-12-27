@@ -96,12 +96,14 @@ export interface TransactionPayload {
   type: "debit" | "credit" | "transfer";
   to_account_id?: number;
   exclude_from_reports?: boolean;
+  needs_review?: boolean;
   // Split Transactions: the parts to save (omitted = leave the split as it
   // is, [] = remove it so category_id applies).
   splits?: SplitPartInput[];
 }
 
 export interface InitialTransaction {
+  suggestedId?: number;
   id: number;
   account_id: number;
   category_id: number | null;
@@ -117,7 +119,7 @@ export interface InitialTransaction {
   transfer_direction?: "out" | "in" | null;
   exclude_from_reports?: boolean;
   tag_ids?: number[];
-  // Still pending at the bank: can't become a transfer until it posts.
+  // A pending row can link to an existing counterpart.
   pending?: boolean;
   // Bank-imported: amount, date, type and account come from the bank feed
   // and can't be edited (the server refuses it); the rest stays editable.
@@ -131,6 +133,7 @@ export interface InitialTransaction {
 
 interface Props {
   open: boolean;
+  onDelete?: () => Promise<void>;
   onClose: () => void;
   onSave: (data: TransactionPayload, tagIds: number[]) => Promise<void>;
   accounts: Account[];
@@ -191,16 +194,15 @@ function AccountSelect({ value, onChange, accounts, placeholder, ariaLabel, disa
 
 export default function TransactionForm({
   open, onClose, onSave, accounts, categories, allTags, onCreateTag, defaultAccountId, initial, title, defaultType,
-  onSaveAsTransfer, onConvertBack, startAsTransfer, onMakeRule,
+  onSaveAsTransfer, onConvertBack, startAsTransfer, onMakeRule, onDelete,
 }: Props) {
   const isEditing = !!initial;
   const bankOwned = !!initial?.imported;
   const originalType = initial?.type;
   const initialSplit = !!initial?.splits?.length;
   // Editing an ordinary row: Transfer is offered next to its own type (a
-  // bank-imported row keeps Expense/Income locked). Not for a split or
-  // pending row, which the server can't convert.
-  const canBecomeTransfer = isEditing && originalType !== "transfer" && !!onSaveAsTransfer && !initialSplit && !initial?.pending;
+  // bank-imported row keeps Expense/Income locked). Split rows must be unsplit first.
+  const canBecomeTransfer = isEditing && originalType !== "transfer" && !!onSaveAsTransfer && !initialSplit;
   // Editing a transfer: the type its opened leg goes back to, the same way
   // the server decides it (money out -> Expense, in -> Income).
   const backType: "debit" | "credit" | null = isEditing && originalType === "transfer" && !!initial?.transfer_group_id && !!onConvertBack
@@ -235,10 +237,12 @@ export default function TransactionForm({
   // Automatic categorization: a category the person picked is never replaced;
   // one the engine filled in (autoCategoryId) may be, by a newer suggestion.
   const [categoryTouched, setCategoryTouched] = useState(false);
+  const categoryExplicitlySelected = useRef(false);
   const [autoCategoryId, setAutoCategoryId] = useState<number | null>(null);
   const [suggested, setSuggested] = useState<Alternative[]>([]);
   // Transfer chosen on an ordinary row: the other side's account, and the
   // existing row there to link (null = create a new one).
+  const [checkingTransfer, setCheckingTransfer] = useState(false);
   const [otherAccountId, setOtherAccountId] = useState<number | null>(null);
   const [linkId, setLinkId] = useState<number | null>(null);
 
@@ -273,9 +277,10 @@ export default function TransactionForm({
       setSplits(initial?.splits?.length ? initial.splits : null);
       setSplitOpen(false);
       setCategoryTouched(initial?.category_id != null);
+      categoryExplicitlySelected.current = false;
       setAutoCategoryId(null);
       setSuggested([]);
-      setOtherAccountId(null);
+      setOtherAccountId(initial?.suggestedId ?? null);
       setLinkId(null);
     }
   }, [open, initial, defaultAccountId, accounts, defaultType, startAsTransfer]); // eslint-disable-line react-hooks/exhaustive-deps -- canBecomeTransfer follows initial
@@ -390,6 +395,7 @@ export default function TransactionForm({
   function pickCategory(id: number) {
     setCategoryId(id);
     setCategoryTouched(true);
+    categoryExplicitlySelected.current = true;
     setAutoCategoryId(null);
     setSuggested([]);
   }
@@ -436,7 +442,7 @@ export default function TransactionForm({
   }, [suggestKey, categoryTouched]);
 
   const canSubmit = backFromTransfer || (!!accountId && amountValid && (
-    toTransfer ? otherAccountId != null
+    toTransfer ? otherAccountId != null && !checkingTransfer && (!initial?.pending || linkId != null)
       : !isTransfer || (!!toAccountId && toAccountId !== accountId)
   ));
 
@@ -445,7 +451,7 @@ export default function TransactionForm({
   const convertSource = useMemo<ConvertSource | null>(() => (initial && toTransfer ? {
     id: initial.id, account_id: initial.account_id, account_name: initial.account_name ?? null,
     type: initial.type, amount_fx: convertCents != null ? convertCents / 100 : initial.amount_fx,
-    date: date || initial.date, description,
+    date: date || initial.date, description, pending: initial.pending,
   } : null), [initial, toTransfer, convertCents, date]); // eslint-disable-line react-hooks/exhaustive-deps -- the description doesn't change the match
   const transferChoices = useMemo(
     () => (initial ? selectableAccounts(accounts).filter((a) => a.id !== initial.account_id) : []),
@@ -489,6 +495,7 @@ export default function TransactionForm({
     const payload: TransactionPayload = {
       account_id: Number(accountId),
       category_id: finalCategoryId,
+      ...(categoryExplicitlySelected.current && initial?.imported && finalCategoryId != null ? { needs_review: false } : {}),
       date,
       description,
       amount_fx: amountFx,
@@ -528,11 +535,11 @@ export default function TransactionForm({
   return (
     <>
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="sm:max-w-md max-h-[92vh] overflow-y-auto">
+      <DialogContent className="grid-cols-1 sm:max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain p-4 sm:p-6">
         <DialogHeader>
           <DialogTitle>{title ?? "Add Transaction"}</DialogTitle>
         </DialogHeader>
-        <form onSubmit={handleSubmit} onKeyDown={handleFormKeyDown} className="space-y-4">
+        <form onSubmit={handleSubmit} onKeyDown={handleFormKeyDown} className="min-w-0 space-y-4 [overflow-wrap:anywhere] [&_button]:max-w-full [&_button]:whitespace-normal [&_input]:min-w-0">
 
           {/* Amount -- the most important field: shown first and large. Accepts a
               plain number or a chained expression ("27+13-9"), calculated live. */}
@@ -631,6 +638,7 @@ export default function TransactionForm({
               onOtherIdChange={(id) => { setOtherAccountId(id); setSaveError(null); }}
               linkId={linkId}
               onLinkIdChange={setLinkId}
+              onCheckingChange={setCheckingTransfer}
             />
           )}
 
@@ -841,7 +849,7 @@ export default function TransactionForm({
           {/* Date -- Today / Yesterday quick picks (device time), plus a full picker. */}
           <div className="space-y-1.5">
             <Label htmlFor="date">Date</Label>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setDate(localDateStr(0))}
@@ -868,19 +876,31 @@ export default function TransactionForm({
                 required
                 disabled={fieldsLocked}
                 aria-describedby={bankOwned ? "bank-owned-hint" : undefined}
-                className="min-w-0 flex-1"
+                className="w-0 min-w-0 flex-1 max-sm:basis-full"
               />
             </div>
           </div>
 
-          {/* "Exclude from reports" is an advanced power-user flag -- it is not shown
-              on the entry/edit form. Editing preserves whatever value the row already
-              had (see excludeFromReports init from `initial`); it's toggled from the
-              Transactions list when advanced features are enabled. */}
+          {!isTransfer && !toTransfer && !backFromTransfer && (
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={excludeFromReports}
+                onChange={(e) => setExcludeFromReports(e.target.checked)} />
+              Exclude from reports
+            </label>
+          )}
 
           {saveError && <p role="alert" className="text-sm text-destructive">{saveError}</p>}
 
           <DialogFooter>
+            {initial && onDelete && (
+              <Button type="button" variant="ghost" className="text-destructive sm:mr-auto" disabled={saving}
+                onClick={async () => {
+                  setSaving(true);
+                  try { await onDelete(); } finally { setSaving(false); }
+                }}>
+                Delete
+              </Button>
+            )}
             <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
             <Button type="submit" disabled={saving || !canSubmit}>
               {saving ? "Saving…" : "Save"}

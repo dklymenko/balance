@@ -86,6 +86,15 @@ describe("Categories rename", () => {
     return fetchMock;
   }
 
+  it("changes report inclusion independently of the category kind and name", async () => {
+    const fetchMock = stub(() => ({ ok: true, status: 200, json: async () => ({}) }));
+    render(<Categories />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Exclude Food from reports" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/categories/1", expect.objectContaining({
+      method: "PATCH", body: JSON.stringify({ exclude_from_reports: true }),
+    })));
+  });
+
   it("renames a top-level category through PATCH", async () => {
     const fetchMock = stub(() => ({ ok: true, status: 200, json: async () => ({}) }));
     render(<Categories />);
@@ -121,4 +130,34 @@ describe("Categories rename", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Synthetic rename conflict");
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
+});
+
+it("shows direct usage and requires a preview before confirming the historical move", async () => {
+  const calls: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    let result: unknown = [];
+    if (url === "/api/categories") result = [
+      { id: 1, name: "Cafe", parent_id: null },
+      { id: 2, name: "Dining", parent_id: null, exclude_from_reports: true },
+    ];
+    if (url.endsWith("/usage")) result = { rows: [{ id: 1, recent: 3, total: 7 }] };
+    if (url.endsWith("/remap")) {
+      calls.push(JSON.parse(String(init?.body)));
+      result = { count: 7, parts: 2, unreviewed: 1, version: "preview", source: "Cafe", target: "Dining" };
+    }
+    return { ok: true, status: 200, json: async () => result };
+  }));
+  render(<Categories />);
+  await screen.findByText("Cafe");
+  fireEvent.click(screen.getByRole("button", { name: "Review usage" }));
+  expect(await screen.findByText("3 in 365 days · 7 all time")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Move transactions from Cafe" }));
+  fireEvent.change(screen.getByRole("combobox", { name: /Destination category/ }), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: "Preview move" }));
+  expect(await screen.findByText(/Report totals may change/)).toBeInTheDocument();
+  expect(calls).toEqual([{ mode: "preview", from: 1, to: 2 }]);
+  fireEvent.click(screen.getByRole("button", { name: "Confirm move" }));
+  expect(await screen.findByText(/Moved 7 transactions/)).toBeInTheDocument();
+  expect(calls[1]).toEqual({ mode: "apply", from: 1, to: 2, version: "preview" });
 });

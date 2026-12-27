@@ -39,3 +39,14 @@ describe("Subscriptions", () => {
     expect(screen.queryByText(/No subscriptions detected yet/)).not.toBeInTheDocument();
   });
 });
+
+it("shows service activity even before the first monthly pattern", async () => {
+  stubApi({ subscriptions: [], total_monthly_usd: 0, services: [
+    { name: "Apple TV", key: "apple tv", total_cents: 999, charges: [
+      { id: 32, description: "APPLE TV+", amount_usd: 999, category_name: "Streaming", date: "2026-11-20" },
+    ] },
+  ] });
+  render(<Subscriptions />);
+  expect(await screen.findByText("Apple TV")).toBeInTheDocument();
+  expect(screen.getByText(/1 charge · Streaming/)).toBeInTheDocument();
+});

@@ -89,6 +89,7 @@ function applyCategoryUpsert(exec: DbExecutor, uuid: string, d: Record<string, u
     name: str(d.name),
     kind: (str(d.kind, "expense") || "expense") as CategoryKind,
     parent_id: categoryIdByUuid(exec, strOrNull(d.parent_uuid)),
+    ...(typeof d.exclude_from_reports === "boolean" && { exclude_from_reports: d.exclude_from_reports }),
   };
   const existing = exec.select({ id: categories.id }).from(categories).where(eq(categories.uuid, uuid)).get();
   if (existing) {
@@ -139,6 +140,7 @@ function applyTransactionUpsert(exec: DbExecutor, uuid: string, d: Record<string
     amount_usd: isStorableCents(d.amount_usd) ? d.amount_usd : Math.round(num(d.amount_fx) * num(d.exchange_rate, 1)),
     type: str(d.type, "debit") as TransactionType,
     transfer_group_id: strOrNull(d.transfer_group_id),
+    ...(d.transfer_created_by_convert !== undefined ? { transfer_created_by_convert: bool(d.transfer_created_by_convert) } : {}),
     transfer_direction: (d.transfer_direction === "out" || d.transfer_direction === "in"
       ? d.transfer_direction
       : null) as TransferDirection | null,

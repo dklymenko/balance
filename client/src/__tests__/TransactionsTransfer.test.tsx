@@ -75,7 +75,7 @@ describe("Transfer suggestions", () => {
     renderPage();
     await screen.findByText("PAYMENT THANK YOU");
     const chip = within(rowOf("PAYMENT THANK YOU")).getByRole("button", { name: "Link PAYMENT THANK YOU as a transfer with Everyday Checking" });
-    expect(chip).toHaveTextContent("Link as transfer → Everyday Checking");
+    expect(chip).toHaveTextContent("Link as transfer from Everyday Checking");
     expect(within(rowOf("AMAZON MKTPLACE")).queryByText(/Link as transfer/)).not.toBeInTheDocument();
     fireEvent.click(chip);
     await waitFor(() => expect(posts()).toContainEqual({ url: "/api/transactions/10/link-transfer", body: { counterpart_transaction_id: 11 } }));
@@ -89,6 +89,17 @@ describe("Transfer suggestions", () => {
     expect(posts()).toContainEqual({ url: "/api/transactions/11/dismiss-transfer", body: { counterpart_transaction_id: 10 } });
     expect(screen.getByText("PAYMENT THANK YOU")).toBeInTheDocument();
   });
+});
+
+it("offers transfer links and learned destinations outside the queue without saving automatically", async () => {
+  rows.push(row(15, "AMAZON TOPUP", { needs_review: true, suggested_transfer_account_id: 3 }));
+  renderPage();
+  await screen.findByText("PAYMENT THANK YOU");
+  expect(within(rowOf("ONLINE PMT SAPPHIRE")).getByText("Link as transfer to Sapphire Card")).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: "Usually a transfer to Amazon balance" }));
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() => expect(within(dialog).getByLabelText("Resulting transfer")).toHaveTextContent("Sapphire Card → Amazon balance"));
+  expect(posts().filter((p) => p.url.endsWith("convert-to-transfer"))).toEqual([]);
 });
 
 describe("Convert to transfer", () => {

@@ -214,6 +214,7 @@ export function createDataRouter(db: DrizzleDB) {
           ...(isStr(c.uuid) && c.uuid.length > 0 ? { uuid: c.uuid } : {}),
           name: c.name as string,
           parent_id: parentId,
+          exclude_from_reports: c.exclude_from_reports === true,
           kind: (typeof c.kind === "string" && CATEGORY_KINDS.has(c.kind) ? c.kind : "expense") as CategoryKind,
           ...(isStr(c.created_at) ? { created_at: c.created_at } : {}),
         });
