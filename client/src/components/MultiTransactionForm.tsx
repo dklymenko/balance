@@ -140,7 +140,7 @@ export function CategoryCell({ categories, value, onChange, type, ariaLabel = "T
     <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setSearch(""); }}>
       <PopoverTrigger asChild>
         <Button type="button" variant="outline" role="combobox" aria-label={ariaLabel}
-          className={cn("h-8 w-56 justify-between font-normal text-sm px-2", className)}>
+          className={cn("h-8 w-full justify-between xl:w-56 font-normal text-sm px-2", className)}>
           <span className={cn("truncate", !value && "text-muted-foreground")}>
             {label || "Category…"}
           </span>
@@ -300,8 +300,8 @@ export default function MultiTransactionForm({
         </DialogHeader>
 
         <div className="overflow-auto max-h-[65vh]">
-          <table className="w-full text-sm border-collapse">
-            <thead className="sticky top-0 bg-background z-10">
+          <table className="block w-full border-collapse text-sm xl:table">
+            <thead className="sticky top-0 z-10 hidden bg-background xl:table-header-group">
               <tr className="border-b">
                 <th className="text-left py-2 pr-2 font-medium text-muted-foreground whitespace-nowrap">Date</th>
                 <th className="text-left py-2 pr-2 font-medium text-muted-foreground whitespace-nowrap">Amount</th>
@@ -313,20 +313,23 @@ export default function MultiTransactionForm({
                 <th className="w-6" />
               </tr>
             </thead>
-            <tbody>
+            <tbody className="block xl:table-row-group">
               {rows.map(row => (
-                <tr key={row.id} className="border-b last:border-0 group">
-                  <td className="py-1 pr-2 align-top">
+                <tr key={row.id} className="group grid grid-cols-1 gap-x-3 border-b py-2 last:border-0 sm:grid-cols-2 xl:table-row xl:p-0">
+                  <td className="block min-w-0 py-1 align-top xl:table-cell xl:pr-2">
+                    <p aria-hidden="true" className="mb-1 text-xs text-muted-foreground xl:hidden">Date</p>
                     <Input aria-label="Transaction date" type="date" value={row.date}
                       onChange={e => updateRow(row.id, { date: e.target.value })}
-                      className="h-8 text-sm w-36" />
+                      className="h-8 w-full text-sm xl:w-36" />
                   </td>
-                  <td className="py-1 pr-2 align-top">
+                  <td className="block min-w-0 py-1 align-top xl:table-cell xl:pr-2">
+                    <p aria-hidden="true" className="mb-1 text-xs text-muted-foreground xl:hidden">Amount</p>
                     <Input aria-label="Transaction amount" type="number" step="0.01" min="0.01" placeholder="0.00" value={row.amount}
                       onChange={e => updateRow(row.id, { amount: e.target.value })}
-                      className="h-8 text-sm w-28" />
+                      className="h-8 w-full text-sm xl:w-28" />
                   </td>
-                  <td className="py-1 pr-2 align-top">
+                  <td className="block min-w-0 py-1 align-top xl:table-cell xl:pr-2">
+                    <p aria-hidden="true" className="mb-1 text-xs text-muted-foreground xl:hidden">Category</p>
                     <CategoryCell categories={categories} value={row.category_id}
                       onChange={id => updateRow(row.id, { category_id: id })} />
                     {row.category_id === null && !!row.suggested_category_ids?.length && (
@@ -343,7 +346,8 @@ export default function MultiTransactionForm({
                       </div>
                     )}
                   </td>
-                  <td className="py-1 pr-2 align-top">
+                  <td className="block min-w-0 py-1 align-top xl:table-cell xl:pr-2">
+                    <p aria-hidden="true" className="mb-1 text-xs text-muted-foreground xl:hidden">Description</p>
                     <div className="flex items-center gap-1">
                       <Input aria-label="Transaction description" placeholder="Description" value={row.description}
                         onChange={e => updateRow(row.id, { description: e.target.value })}
@@ -373,9 +377,10 @@ export default function MultiTransactionForm({
                       </div>
                     )}
                   </td>
-                  <td className="py-1 pr-2 align-top">
+                  <td className="block min-w-0 py-1 align-top xl:table-cell xl:pr-2">
+                    <p aria-hidden="true" className="mb-1 text-xs text-muted-foreground xl:hidden">Account</p>
                     <Select value={row.account_id} onValueChange={v => updateRow(row.id, { account_id: v })}>
-                      <SelectTrigger aria-label="Transaction account" className="h-8 text-sm w-40">
+                      <SelectTrigger aria-label="Transaction account" className="h-8 w-full text-sm xl:w-40">
                         <SelectValue placeholder="Account" />
                       </SelectTrigger>
                       <SelectContent className="max-h-72 overflow-y-auto">
@@ -394,9 +399,10 @@ export default function MultiTransactionForm({
                       </SelectContent>
                     </Select>
                   </td>
-                  <td className="py-1 pr-2 align-top">
+                  <td className="block min-w-0 py-1 align-top xl:table-cell xl:pr-2">
+                    <p aria-hidden="true" className="mb-1 text-xs text-muted-foreground xl:hidden">Type</p>
                     <Select value={row.type} onValueChange={v => updateRow(row.id, { type: v as "debit" | "credit" })}>
-                      <SelectTrigger aria-label="Transaction type" className="h-8 text-sm w-24">
+                      <SelectTrigger aria-label="Transaction type" className="h-8 w-full text-sm xl:w-24">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -405,11 +411,12 @@ export default function MultiTransactionForm({
                       </SelectContent>
                     </Select>
                   </td>
-                  <td className="py-1 pr-2 min-w-[120px] align-top">
+                  <td className="block min-w-0 py-1 align-top xl:table-cell xl:pr-2 xl:min-w-[120px]">
+                    <p aria-hidden="true" className="mb-1 text-xs text-muted-foreground xl:hidden">Labels</p>
                     <TagPicker allTags={allTags} selectedIds={row.tag_ids}
                       onChange={ids => updateRow(row.id, { tag_ids: ids })} onCreate={onCreateTag} />
                   </td>
-                  <td className="py-1 align-top">
+                  <td className="block min-w-0 py-1 align-top xl:table-cell xl:pr-2">
                     <button type="button" onClick={() => removeRow(row.id)} aria-label="Remove transaction row"
                       className="text-muted-foreground hover:text-destructive opacity-70 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity h-8 flex items-center"
                       disabled={rows.length <= 2}>
@@ -425,7 +432,7 @@ export default function MultiTransactionForm({
         {saveError && <p role="alert" className="text-sm text-destructive">{saveError}</p>}
 
         <DialogFooter className="sm:justify-end">
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={onClose}>Cancel</Button>
             <Button onClick={handleSubmit} disabled={saving || validRows.length === 0}>
               {saving ? "Saving…" : `Save ${validRows.length} transaction${validRows.length !== 1 ? "s" : ""}`}
