@@ -208,11 +208,11 @@ describe("Whole Foods orders in the Amazon match review", () => {
     expect(patches[0].body).toEqual({
       account_id: 4, category_id: GROCERIES, date: "2026-11-26",
       description: "Whole Foods: Organic Heirloom Tomatoes, Scrub Daddy Sponge and 1 more",
-      amount_fx: 18.43, exchange_rate: 1, type: "debit", exclude_from_reports: false, needs_review: false,
+      amount_fx: 18.43, exchange_rate: 1, type: "debit", exclude_from_reports: false, needs_review: false, amazon_match_confirmed: true,
     });
     expect(callsTo("/api/imports/wholefoods/done")[0].body).toEqual({ order_ids: [ORDER.order_id] });
     // The confirmed charge is remembered; the unmatched Amazon charge stays eligible.
-    expect(callsTo("/api/imports/amazon-candidates/tried")[0].body).toEqual({ ids: [31] });
+    expect(callsTo("/api/imports/amazon-candidates/tried")).toHaveLength(0);
   });
 
   it("splits the order when one item gets its own category, and saves the split through PATCH { splits }", async () => {
@@ -236,11 +236,11 @@ describe("Whole Foods orders in the Amazon match review", () => {
     expect(patches).toHaveLength(1);
     expect(patches[0].body).toEqual({
       account_id: 4, date: "2026-11-26", description: "Whole Foods", amount_fx: 18.43, exchange_rate: 1, type: "debit",
-      exclude_from_reports: false, needs_review: false, category_id: null,
+      exclude_from_reports: false, needs_review: false, category_id: null, amazon_match_confirmed: true,
       splits: [{ category_id: FOOD, amount: 13.54 }, { category_id: GROCERIES, amount: 4.89 }],
     });
     expect(callsTo("/api/imports/wholefoods/done")[0].body).toEqual({ order_ids: [ORDER.order_id] });
-    expect(callsTo("/api/imports/amazon-candidates/tried")[0].body).toEqual({ ids: [31] });
+    expect(callsTo("/api/imports/amazon-candidates/tried")).toHaveLength(0);
   });
 
   it("asks once which categories of a split are taxed, remembers the answer and re-proposes", async () => {

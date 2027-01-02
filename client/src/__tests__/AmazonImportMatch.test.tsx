@@ -23,6 +23,8 @@ type Call = { url: string; method: string; body: unknown };
 let calls: Call[];
 let candidatesBody: { account_id: number | null; candidates: AmazonCandidate[] };
 let suggestBody: unknown;
+let matchSecond: boolean;
+let failedPatchId: number | null;
 // The suggest-categories body for one row: a confident category, or none with alternatives.
 const predicted = (category_id: number | null, alternatives: number[] = []) => ({
   suggestions: [category_id],
@@ -40,9 +42,15 @@ function stubFetch() {
     if (url === "/api/transactions/suggest-categories") json = suggestBody;
     if (url === "/api/imports/amazon-match") {
       json = {
-        matches: [{ _id: "11", index: 0, summary: "Echo Dot (+1 more)", items: ["Echo Dot", "Cable"] }],
-        matched_count: 1, scraped_orders: 4, default_account_id: 3,
+        matches: [
+          { _id: "11", index: 0, summary: "Echo Dot (+1 more)", items: ["Echo Dot", "Cable"] },
+          ...(matchSecond ? [{ _id: "12", index: 1, summary: "Amazon order 111-0000000-0000001", items: [] }] : []),
+        ],
+        matched_count: matchSecond ? 2 : 1, scraped_orders: 4, default_account_id: 3,
       };
+    }
+    if (method === "PATCH" && url === `/api/transactions/${failedPatchId}`) {
+      return { ok: false, status: 400, statusText: "Bad Request", json: async () => ({ error: "Failed" }) };
     }
     return { ok: true, status: 200, statusText: "OK", json: async () => json };
   }));
@@ -65,6 +73,8 @@ beforeEach(() => {
   calls = [];
   candidatesBody = { account_id: 3, candidates: CANDIDATES };
   suggestBody = predicted(null);
+  matchSecond = false;
+  failedPatchId = null;
   stubFetch();
 });
 
@@ -186,16 +196,30 @@ describe("AmazonImportBanner", () => {
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Update 1 charge" }));
     await waitFor(() => expect(onUpdated).toHaveBeenCalledOnce());
-    // The confirmed charge is remembered; the unmatched one stays eligible.
-    expect(callsTo("/api/imports/amazon-candidates/tried", "POST")[0].body).toEqual({ ids: [11] });
+    // Only skips go to tried; a confirmation is saved with the PATCH itself.
+    expect(callsTo("/api/imports/amazon-candidates/tried", "POST")).toHaveLength(0);
 
     const patches = calls.filter(c => c.method === "PATCH");
     expect(patches).toHaveLength(1);
     expect(patches[0].url).toBe("/api/transactions/11");
     expect(patches[0].body).toEqual({
       account_id: 3, category_id: 7, date: "2026-11-20", description: "Echo Dot (+1 more)",
-      amount_fx: 22.22, exchange_rate: 1, type: "debit", exclude_from_reports: false, needs_review: false,
+      amount_fx: 22.22, exchange_rate: 1, type: "debit", exclude_from_reports: false, needs_review: false, amazon_match_confirmed: true,
     });
+  });
+
+  it("confirms each match through its own transaction PATCH, so a partial failure cannot suppress the failed charge", async () => {
+    candidatesBody = { account_id: 3, candidates: [CANDIDATES[0], { ...CANDIDATES[1], category_id: 5 }] };
+    matchSecond = true;
+    failedPatchId = 12;
+    const { dialog, onUpdated } = await openReview();
+    await within(dialog).findByText("Amazon order 111-0000000-0000001");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Update 2 charges" }));
+    expect(await within(dialog).findByText("Error: 1 charge could not be updated.")).toBeInTheDocument();
+    expect(callsTo("/api/transactions/11", "PATCH")[0].body).toMatchObject({ amazon_match_confirmed: true });
+    expect(callsTo("/api/transactions/12", "PATCH")[0].body).toMatchObject({ amazon_match_confirmed: true });
+    expect(callsTo("/api/imports/amazon-candidates/tried", "POST")).toHaveLength(0);
+    expect(onUpdated).not.toHaveBeenCalled();
   });
 
   it("won't save a matched charge that has no category; the person picks one or unticks it", async () => {
@@ -238,7 +262,7 @@ describe("AmazonImportBanner", () => {
 
     expect(await confirmAndGetPatch(dialog, onUpdated)).toEqual({
       account_id: 3, category_id: 5, date: "2026-11-20", description: "Echo Dot (+1 more)",
-      amount_fx: 22.22, exchange_rate: 1, type: "debit", exclude_from_reports: false, needs_review: false,
+      amount_fx: 22.22, exchange_rate: 1, type: "debit", exclude_from_reports: false, needs_review: false, amazon_match_confirmed: true,
     });
   });
 

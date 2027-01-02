@@ -7,6 +7,7 @@ import type { LocalSettings } from "../lib/localSettings.js";
 import { toCents as dollarsToCents, fromCents } from "../lib/finance.js";
 import { getAmazonAccountId, getSetting, setSetting } from "./settings.js";
 import { matchStored, readStoredOrders, wholeFoodsCharges } from "./wholeFoods.js";
+import { confirmedAmazonMatches } from "../lib/amazonMatchState.js";
 import {
   describeLine, matchChargesToLines, type FallbackOrder, type TransactionLine,
 } from "../lib/amazonTransactions.js";
@@ -42,10 +43,14 @@ const ITEM_SUMMARY_RE = /\(\+\d+ more\)$/;
 // A Whole Foods order saved in one category, named after its items (an item
 // title may mention Amazon).
 const WHOLE_FOODS_SUMMARY_RE = /^Whole Foods: /;
+// Older releases saved this exact fallback when the Transactions page supplied
+// an order number but no item details. It is already a confirmed description,
+// not a raw bank payee. The old tried entries alone cannot distinguish skips.
+const ORDER_SUMMARY_RE = /^Amazon order [0-9A-Z]{3}-\d{7}-\d{7}$/i;
 
 export function isRawAmazonDescriptor(description: string): boolean {
   const d = description.trim();
-  return AMAZON_RE.test(d) && RAW_DESCRIPTOR_RE.test(d) && !ITEM_SUMMARY_RE.test(d) && !WHOLE_FOODS_SUMMARY_RE.test(d);
+  return AMAZON_RE.test(d) && RAW_DESCRIPTOR_RE.test(d) && !ITEM_SUMMARY_RE.test(d) && !WHOLE_FOODS_SUMMARY_RE.test(d) && !ORDER_SUMMARY_RE.test(d);
 }
 
 // A charge in the designated Amazon account still named after Amazon.
@@ -54,7 +59,7 @@ export function isRawAmazonDescriptor(description: string): boolean {
 // already replaced it with an item summary.
 export function isAmazonCharge(description: string): boolean {
   const d = description.trim();
-  return AMAZON_RE.test(d) && !ITEM_SUMMARY_RE.test(d) && !WHOLE_FOODS_SUMMARY_RE.test(d);
+  return AMAZON_RE.test(d) && !ITEM_SUMMARY_RE.test(d) && !WHOLE_FOODS_SUMMARY_RE.test(d) && !ORDER_SUMMARY_RE.test(d);
 }
 
 // The cleaned payee SimpleFIN reports for an Amazon charge ("Amazon",
@@ -70,9 +75,11 @@ export function isPlainAmazonPayee(description: string): boolean {
 // enough for Amazon's order history to still cover them.
 const CANDIDATE_WINDOW_DAYS = 90;
 const MAX_CANDIDATES = 1_000;
-// Charges the user skipped or confirmed in the review are remembered per
-// machine for a week so the prompt does not repeat itself; a run that found
-// no order for a charge leaves it eligible (the order can appear later).
+// Only skipped charges are remembered here for a week. Confirmations are
+// recorded separately, without expiry, by the transaction update. A run
+// that found no order leaves the charge eligible (the order can appear later).
+// Pre-fix tried entries did not distinguish skips from confirmations, so keep
+// treating those as temporary rather than risking hiding a skipped charge.
 // Stored in the local, unsynced settings table as [{ uuid, at: YYYY-MM-DD }];
 // entries from before the expiry (plain uuid strings) are dropped.
 const TRIED_KEY = "amazon_match_tried";
@@ -401,7 +408,7 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
     }
   });
 
-  // uuid -> the day it was skipped or confirmed, for entries under a week old.
+  // uuid -> the day it was skipped, for entries under a week old.
   async function readTried(): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     try {
@@ -428,12 +435,13 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
   // matching a Whole Foods order kept from an earlier run.
   // Pending charges count: matching needs an order of exactly their amount.
   // `?all=1` (the explicit "Match Amazon orders" action) ignores the
-  // skipped/confirmed list.
+  // temporary skipped list, never permanent confirmations.
   router.get("/amazon-candidates", async (req, res) => {
     try {
       const accountId = await getAmazonAccountId(db, readSettings);
       const cutoff = shiftDays(localTodayIso(), -CANDIDATE_WINDOW_DAYS);
       const tried = req.query.all === "1" ? new Map<string, string>() : await readTried();
+      const confirmed = await confirmedAmazonMatches(db);
       const rows = await db.select({
         id: transactions.id,
         uuid: transactions.uuid,
@@ -453,7 +461,7 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
         ))
         .orderBy(desc(transactions.date), desc(transactions.id));
       const candidates = rows
-        .filter(r => !tried.has(r.uuid) &&
+        .filter(r => !confirmed.has(r.uuid) && !tried.has(r.uuid) &&
           (accountId !== null ? isAmazonCharge(r.description)
             : isRawAmazonDescriptor(r.description) || isPlainAmazonPayee(r.description)))
         .slice(0, MAX_CANDIDATES)
@@ -476,7 +484,7 @@ export function createImportsRouter(db: DrizzleDB, scrape: ScrapeFn | null, read
   });
 
   // POST /api/imports/amazon-candidates/tried  Body: { ids: number[] }
-  // Marks charges the user skipped or confirmed in the review, for a week.
+  // Marks charges the user deliberately skipped in the review, for a week.
   router.post("/amazon-candidates/tried", async (req, res) => {
     try {
       const { ids } = req.body as { ids?: unknown };

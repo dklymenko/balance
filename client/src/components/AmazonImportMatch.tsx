@@ -75,8 +75,9 @@ const WHOLE_FOODS_DESCRIPTION = "Whole Foods Market";
 export const SYNC_POLL_MS = 30_000;
 export const SYNC_DEBOUNCE_MS = 2_000;
 
-// Marks charges the user skipped or confirmed in the review; the server
-// forgets them after a week. A run that found no order leaves a charge alone.
+// Only marks charges the user skipped; the server forgets them after a week.
+// Confirmations are stored atomically with each successful transaction PATCH.
+// A run that found no order leaves a charge alone.
 async function markTried(ids: number[]): Promise<void> {
   if (ids.length === 0) return;
   await fetch("/api/imports/amazon-candidates/tried", {
@@ -586,11 +587,11 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
           type: c.type,
           exclude_from_reports: c.exclude_from_reports,
           needs_review: false,
+          amazon_match_confirmed: true,
         }),
       }).catch(() => null);
       if (!res?.ok) failed += 1;
     }
-    const confirmedIds = results.filter(r => selected.has(r.id) && r.summary).map(r => Number(r.id));
     const doneOrders: string[] = [];
     const amazonIds = new Set(candidates.map(c => c.id));
     for (const m of selectedWf) {
@@ -607,7 +608,7 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
       const res = await fetch(`/api/transactions/${m.transaction.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, amazon_match_confirmed: true }),
       }).catch(() => null);
       if (res?.ok) doneOrders.push(m.order.order_id); else failed += 1;
     }
@@ -617,7 +618,7 @@ export function AmazonImportMatchDialog({ candidates, wholeFoods = [], categorie
       setError(`Error: ${plural(failed, "charge")} could not be updated.`);
       return;
     }
-    await markTried([...confirmedIds, ...selectedWf.map(m => m.transaction.id), ...skippedIds()]).catch(() => {});
+    await markTried(skippedIds()).catch(() => {});
     onClose(true);
   }
 

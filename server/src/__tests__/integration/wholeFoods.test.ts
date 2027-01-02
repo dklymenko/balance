@@ -126,6 +126,24 @@ describe("POST /api/imports/wholefoods/match", () => {
     expect(res.body.matches.map((m: { transaction: { id: number } }) => m.transaction.id)).toEqual([other.id]);
   });
 
+  it("does not rematch a durably confirmed charge to a stored or explicitly supplied order", async () => {
+    const { app, imported, order, groceries } = await setup();
+    const confirmed = imported();
+    await request(app).patch(`/api/transactions/${confirmed.id}`).send({
+      account_id: confirmed.account_id, date: confirmed.date, description: "Whole Foods", amount_fx: 103.11,
+      exchange_rate: 1, type: "debit", category_id: groceries, needs_review: false, amazon_match_confirmed: true,
+    }).expect(200);
+    const res = await request(app).post("/api/imports/wholefoods/match").send({
+      orders: [order()], charge_ids: [confirmed.id],
+    }).expect(200);
+    expect(res.body.matches).toEqual([]);
+    expect((await request(app).get("/api/imports/amazon-candidates?all=1").expect(200)).body.wholefoods).toEqual([]);
+
+    const newCharge = imported();
+    const rematch = await request(app).post("/api/imports/wholefoods/match").send({ orders: [] }).expect(200);
+    expect(rematch.body.matches.map((m: { transaction: { id: number } }) => m.transaction.id)).toEqual([newCharge.id]);
+  });
+
   it("only accepts order ids as done", async () => {
     const { app } = await setup();
     await request(app).post("/api/imports/wholefoods/done").send({ order_ids: ["../x"] }).expect(400);
