@@ -7,6 +7,7 @@ import {
   matchWholeFoodsOrders, parseWholeFoodsOrder, proposeWholeFoodsSplit, WHOLE_FOODS_RE, type WholeFoodsItem,
 } from "../lib/wholeFoods.js";
 import { getSetting, setSetting } from "./settings.js";
+import { confirmedAmazonMatches } from "../lib/amazonMatchState.js";
 
 // Whole Foods order splits on Balance Desktop. The desktop shell reads each
 // Whole Foods order's details page in its Amazon window (only after the
@@ -137,7 +138,8 @@ export async function wholeFoodsCharges(db: DrizzleDB, crossLabelledIds: readonl
     ))
     .orderBy(desc(transactions.date), desc(transactions.id));
   const cross = new Set(crossLabelledIds);
-  const named = rows.filter(r => WHOLE_FOODS_RE.test(r.description) || cross.has(r.id));
+  const confirmed = await confirmedAmazonMatches(db);
+  const named = rows.filter(r => !confirmed.has(r.uuid) && (WHOLE_FOODS_RE.test(r.description) || cross.has(r.id)));
   if (named.length === 0) return [];
   const split = new Set((await db.select({ id: transactionSplits.transaction_id }).from(transactionSplits)
     .where(inArray(transactionSplits.transaction_id, named.map(r => r.id)))).map(r => r.id));

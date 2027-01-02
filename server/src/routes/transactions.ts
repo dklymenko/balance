@@ -13,6 +13,7 @@ import { parseBudgetAppAmount, toCents, fromCents, assertStorableCents, deriveUs
 import { categorizeWith, loadCategorizer, markCategorizationDirty, predictionView, type CategorizeInput } from "../lib/categorization.js";
 import { recomputeAccounts, recomputeAccountBalance } from "../lib/recompute.js";
 import { recordChange } from "../lib/ledgerHooks.js";
+import { rememberAmazonMatch } from "../lib/amazonMatchState.js";
 import { parsePositiveId, sendError } from "../lib/validation.js";
 import { excludedCategoryIds, inCategories, isSplitTx } from "../lib/categorizedLines.js";
 import { isReviewRow, splitSuggestionsFor } from "../lib/splitSuggestion.js";
@@ -1189,7 +1190,7 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
   });
 
   // PATCH /api/transactions/:id
-  // Optional needs_review (boolean) and splits ([{ category_id, amount }] in
+  // Optional needs_review and amazon_match_confirmed (boolean), and splits ([{ category_id, amount }] in
   // dollars: a list replaces the split, [] removes it, omitted keeps it).
   // Mirrors Cloud's updateTransaction: an imported row's amount, date, type
   // and account are bank-owned (400 bank_owned); a split row keeps its parts
@@ -1200,13 +1201,16 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
     try {
       const id = parsePositiveId(req.params.id);
       if (id === null) return res.status(400).json({ error: "id must be a positive integer" });
-      const { account_id, category_id, date, description, amount_fx, exchange_rate, type, exclude_from_reports, needs_review, splits } = req.body;
+      const { account_id, category_id, date, description, amount_fx, exchange_rate, type, exclude_from_reports, needs_review, splits, amazon_match_confirmed } = req.body;
       if (type !== "debit" && type !== "credit") {
         return res.status(400).json({ error: "type must be debit or credit; use the linked transfer endpoint for transfers" });
       }
       const validationError = validateTransactionBody(req.body as Record<string, unknown>);
       if (validationError) return res.status(400).json({ error: validationError });
       if (needs_review !== undefined && typeof needs_review !== "boolean") return res.status(400).json({ error: "needs_review must be a boolean" });
+      if (amazon_match_confirmed !== undefined && typeof amazon_match_confirmed !== "boolean") {
+        return res.status(400).json({ error: "amazon_match_confirmed must be a boolean" });
+      }
       let splitInput: SplitPartInput[] | undefined;
       if (splits !== undefined) {
         const parsed = parseSplitParts(splits, toCents);
@@ -1277,6 +1281,9 @@ export function createTransactionsRouter(db: DrizzleDB, budgetAppMapping: Budget
         // Rewritten even when kept: a new exchange rate re-derives the parts' USD.
         if (split || existingParts.length) await writeSplitParts(tx, updated, split);
         recomputeAccounts(tx, [current.account_id, updated.account_id]);
+        // Save the match with the ledger edit, so a failed PATCH cannot
+        // permanently hide an unconfirmed charge or lose a successful match.
+        if (amazon_match_confirmed === true) await rememberAmazonMatch(tx, updated.uuid);
         recordChange({ entity: "transaction", entityUuid: updated.uuid, op: "upsert" });
         if (categoryChanged || splitTouched) markCategorizationDirty(tx, 1);
         return updated;

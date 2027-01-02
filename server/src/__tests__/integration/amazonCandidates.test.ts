@@ -134,6 +134,64 @@ describe("Amazon candidates: pending, undesignated account, skipped charges", ()
     expect((await candidates(app)).candidates.map(c => c.id)).toEqual([legacy.id]);
   });
 
+  it("never offers the existing order-number fallback again, even after the old tried record expires", async () => {
+    const { app, db, insert } = setup();
+    const card = await createAccount(app, "Card");
+    const alreadyMatched = insert(card.id, "Amazon order 111-0000000-0000001");
+    const raw = insert(card.id, "Amazon");
+    await request(app).patch("/api/settings").send({ amazon_account_id: card.id });
+    await setSetting(db, "amazon_match_tried", JSON.stringify([{ uuid: alreadyMatched.uuid, at: daysAgo(8) }]));
+
+    expect((await candidates(app)).candidates.map(c => c.id)).toEqual([raw.id]);
+    const all = await request(app).get("/api/imports/amazon-candidates?all=1").expect(200);
+    expect(all.body.candidates.map((c: { id: number }) => c.id)).toEqual([raw.id]);
+  });
+
+  it("keeps confirmed UUIDs excluded even after a description edit or expired skips", async () => {
+    const { app, db, insert } = setup();
+    const card = await createAccount(app, "Card");
+    const confirmed = insert(card.id, "Amazon");
+    const skipped = insert(card.id, "Amazon Prime");
+    await request(app).patch("/api/settings").send({ amazon_account_id: card.id });
+    const current = (await candidates(app)).candidates.find(c => c.id === confirmed.id)!;
+    const { id, ...fields } = current;
+    const change = { ...fields, description: "Amazon Basics cables", needs_review: false };
+
+    await request(app).patch(`/api/transactions/${id}`).send({ ...change, amazon_match_confirmed: true }).expect(200);
+    await request(app).post("/api/imports/amazon-candidates/tried").send({ ids: [skipped.id] }).expect(200);
+    expect((await candidates(app)).candidates).toEqual([]);
+    expect((await request(app).get("/api/imports/amazon-candidates?all=1").expect(200)).body.candidates.map(
+      (c: { id: number }) => c.id)).toEqual([skipped.id]);
+
+    // A later edit can put "Amazon" back in the description without removing the match.
+    await request(app).patch(`/api/transactions/${id}`).send({ ...change, description: "Amazon" }).expect(200);
+    await setSetting(db, "amazon_match_tried", JSON.stringify([{ uuid: skipped.uuid, at: daysAgo(7) }]));
+    expect((await candidates(app)).candidates.map(c => c.id)).toEqual([skipped.id]);
+    expect((await request(app).get("/api/imports/amazon-candidates?all=1").expect(200)).body.candidates.map(
+      (c: { id: number }) => c.id)).toEqual([skipped.id]);
+
+    // A new charge with the same description is a different transaction UUID.
+    const next = insert(card.id, "Amazon");
+    expect((await candidates(app)).candidates.map(c => c.id)).toEqual([next.id, skipped.id]);
+  });
+
+  it("does not permanently suppress a failed transaction PATCH", async () => {
+    const { app, insert } = setup();
+    const card = await createAccount(app, "Card");
+    const tx = insert(card.id, "Amazon");
+    await request(app).patch("/api/settings").send({ amazon_account_id: card.id });
+    const [candidate] = (await candidates(app)).candidates;
+    const { id, ...fields } = candidate;
+
+    // Invalid category: the ledger update and confirmation must not succeed.
+    await request(app).patch(`/api/transactions/${id}`).send({
+      ...fields, description: "Amazon order 111-0000000-0000002", category_id: 999999, amazon_match_confirmed: true,
+    }).expect(400);
+    expect((await candidates(app)).candidates.map(c => c.id)).toEqual([tx.id]);
+    expect((await request(app).get("/api/imports/amazon-candidates?all=1").expect(200)).body.candidates.map(
+      (c: { id: number }) => c.id)).toEqual([tx.id]);
+  });
+
   it("?all=1 ignores skipped charges, for the explicit Match Amazon orders action", async () => {
     const { app, insert } = setup();
     const card = await createAccount(app, "Card");
